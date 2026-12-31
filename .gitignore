@@ -1,0 +1,7 @@
+/kb
+/kb.exe
+/dist/
+/build/
+*.test
+*.out
+coverage.txt

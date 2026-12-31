@@ -1,0 +1,506 @@
+[
+  {
+    "name": "kb_whoami",
+    "description": "The workspace this connection reaches, the access it was granted and a stable account id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_recall",
+    "description": "Search SlateKB; returns count and entries with status. Filters apply to the server's first 20 results.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "project": { "type": "string" },
+        "tag": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path_prefix": { "type": "string" },
+        "only_valid": { "type": "boolean" },
+        "include_superseded": { "type": "boolean" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_list",
+    "description": "List recent SlateKB entries (up to 20 server candidates).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string" },
+        "tag": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path_prefix": { "type": "string" },
+        "only_valid": { "type": "boolean" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_about",
+    "description": "Find entries about a path (up to 20 server candidates).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "project": { "type": "string" },
+        "tag": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path_prefix": { "type": "string" },
+        "only_valid": { "type": "boolean" }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_remember",
+    "description": "Store a SlateKB entry; returns stored, id and tenant. expires_in gives it a lifetime in seconds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "project": { "type": "string" },
+        "agent": { "type": "string" },
+        "provider": { "type": "string" },
+        "supersedes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expires_in": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds until the entry reads as stale"
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_get",
+    "description": "Fetch a SlateKB entry with status, tags and paths.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_supersede",
+    "description": "Mark an entry superseded by a replacement.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "old_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "new_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["old_id", "new_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_forget",
+    "description": "Delete an entry; returns deleted.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_stats",
+    "description": "Get SlateKB tenant counts for entries, leases, dashboards, actions and PDFs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_health",
+    "description": "Check SlateKB service health.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_work_create",
+    "description": "Create an item on the shared work board.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "project": { "type": "string" }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_work_claim",
+    "description": "Claim an open work item, or one whose lease expired, for a limited time.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "agent": { "type": "string" },
+        "lease_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["id", "agent"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_work_checkpoint",
+    "description": "Record work progress on a claimed item and renew its lease.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "agent": { "type": "string" },
+        "checkpoint": { "type": "string" },
+        "lease_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["id", "agent", "checkpoint"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_work_complete",
+    "description": "Mark a work item complete with optional evidence.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "agent": { "type": "string" },
+        "evidence": { "type": "string" }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kb_push_metrics",
+    "description": "Append metrics in Prometheus text format to a dataset, which dashboards can chart.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prom_text": { "type": "string" },
+        "dataset": { "type": "string" }
+      },
+      "required": ["prom_text"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pdf_ingest",
+    "description": "Ingest a PDF from data_base64 (never a host path): content-addressed, every page rendered and extracted to Markdown with tables.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "data_base64": { "type": "string" },
+        "filename": { "type": "string" },
+        "title": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "project": { "type": "string" },
+        "entry_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["data_base64"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pdf_list",
+    "description": "List PDFs (filter by title q, project, tag).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": { "type": "string" },
+        "project": { "type": "string" },
+        "tag": { "type": "string" },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pdf_get",
+    "description": "PDF metadata plus a per-page outline with citations and image URLs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "hash": { "type": "string" }
+      },
+      "required": ["hash"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pdf_page",
+    "description": "Read one PDF page: structured Markdown, raw layout text, size, citation and visual-proof image URL.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "hash": { "type": "string" },
+        "page": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["hash", "page"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pdf_search",
+    "description": "Page-level full-text search across all PDFs (or one hash).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "hash": { "type": "string" },
+        "project": { "type": "string" },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "artifact_list",
+    "description": "List artifact metadata stored in the workspace (filter by project or prefix).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string" },
+        "prefix": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "artifact_get",
+    "description": "Describe one artifact: sha256, size, type, version, signature and expiry.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_put",
+    "description": "Create or update a SlateKB dashboard (disposable 7-day TTL, renewed by every put, unless permanent). kind dashboard: live metrics; panels:[...] of stat, gauge, kv, table, bar, timeseries, timeline, dag, markdown plus an optional TSDB dataset. kind interactive/gallery: spec {components:[...]}. kind is inferred when omitted.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["dashboard", "gallery", "interactive"]
+        },
+        "panels": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "dataset": { "type": "string" },
+        "spec": { "type": "object" },
+        "state": { "type": "object" },
+        "permanent": { "type": "boolean" },
+        "ttl_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "project": { "type": "string" },
+        "entry_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "work_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["slug", "title"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_list",
+    "description": "List dashboards (kind dashboard|gallery|interactive, status disposable|permanent|archived|all, tag, project).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string" },
+        "status": { "type": "string" },
+        "tag": { "type": "string" },
+        "project": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_get",
+    "description": "One dashboard in full: spec, status, TTL, state and recent submissions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" }
+      },
+      "required": ["slug"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_state",
+    "description": "A dashboard's state and what people submitted in it (since=<submission id> for newer ones only). To change the state use dashboard_state_patch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" },
+        "since": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["slug"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_state_patch",
+    "description": "Merge a patch into a dashboard's state, or replace the state when replace is true.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" },
+        "state": { "type": "object" },
+        "replace": { "type": "boolean" }
+      },
+      "required": ["slug", "state"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_promote",
+    "description": "Make a disposable dashboard permanent. Needs an admin API key.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" }
+      },
+      "required": ["slug"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dashboard_delete",
+    "description": "Delete a dashboard and its submission log. Needs an admin API key.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string" }
+      },
+      "required": ["slug"],
+      "additionalProperties": false
+    }
+  }
+]
