@@ -236,9 +236,13 @@ func HasDisallowedInvisibleUnicode(s string) bool {
 			}
 			return true
 		}
-		// Allow U+FE0F (VS16) only immediately after an emoji-capable base rune.
+		// Allow U+FE0F (VS16) immediately after an emoji-capable base rune,
+		// or inside standard keycap sequences (0-9, #, * followed by U+FE0F + U+20E3).
 		if r == 0xFE0F {
 			if i > 0 && isEmojiLike(runes[i-1]) {
+				continue
+			}
+			if i > 0 && i+1 < len(runes) && runes[i+1] == 0x20E3 && isKeycapBase(runes[i-1]) {
 				continue
 			}
 			return true
@@ -254,10 +258,25 @@ func HasDisallowedInvisibleUnicode(s string) bool {
 	return false
 }
 
+func isKeycapBase(r rune) bool {
+	return (r >= '0' && r <= '9') || r == '#' || r == '*'
+}
+
 func isEmojiLike(r rune) bool {
-	return (r >= 0x1F300 && r <= 0x1FAFF) ||
+	return (r >= 0x1F000 && r <= 0x1FAFF) ||
 		(r >= 0x2600 && r <= 0x27BF) ||
 		(r >= 0x2300 && r <= 0x23FF) ||
+		(r >= 0x2194 && r <= 0x2199) ||
+		r == 0x21A9 || r == 0x21AA ||
+		(r >= 0x25AA && r <= 0x25AB) ||
+		r == 0x25B6 || r == 0x25C0 ||
+		(r >= 0x25FB && r <= 0x25FE) ||
+		r == 0x2934 || r == 0x2935 ||
+		(r >= 0x2B05 && r <= 0x2B07) ||
+		r == 0x2B1B || r == 0x2B1C || r == 0x2B50 || r == 0x2B55 ||
+		r == 0x00A9 || r == 0x00AE ||
+		r == 0x203C || r == 0x2049 || r == 0x2122 || r == 0x2139 ||
+		r == 0x24C2 || r == 0x3030 || r == 0x303D || r == 0x3297 || r == 0x3299 ||
 		r == 0x200D || r == 0xFE0F
 }
 

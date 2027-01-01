@@ -46,14 +46,19 @@ func classifyRelPath(rel string) (FileKind, bool) {
 		return FileKindMCP, true
 	}
 
-	// Directory-scoped matches: .cursor/rules/*.mdc and .claude/{commands,agents,skills}/*
+	// Directory-scoped matches: .cursor/rules/*.mdc and .claude/{commands,agents,skills}/**/*.{md,mdx,mdc}
+	// Restrict .claude/{commands,agents,skills} to markdown/rule instruction files so helper scripts,
+	// CSV data tables, and binary font/image assets inside skill directories are not scanned as prompts.
 	if hasPathSegmentPrefix(rel, ".cursor/rules/") && strings.HasSuffix(base, ".mdc") {
 		return FileKindInstruction, true
 	}
 	if hasPathSegmentPrefix(rel, ".claude/commands/") ||
 		hasPathSegmentPrefix(rel, ".claude/agents/") ||
 		hasPathSegmentPrefix(rel, ".claude/skills/") {
-		return FileKindInstruction, true
+		if isInstructionDocExt(base) {
+			return FileKindInstruction, true
+		}
+		return "", false
 	}
 
 	// Basename matches anywhere in the repo.
@@ -78,6 +83,11 @@ func pathBase(slashPath string) string {
 
 func hasPathSegmentPrefix(rel, segmentPrefix string) bool {
 	return strings.HasPrefix(rel, segmentPrefix) || strings.Contains(rel, "/"+segmentPrefix)
+}
+
+func isInstructionDocExt(base string) bool {
+	low := strings.ToLower(base)
+	return strings.HasSuffix(low, ".md") || strings.HasSuffix(low, ".mdx") || strings.HasSuffix(low, ".mdc")
 }
 
 // Discover walks root and returns all matching agent files sorted by RelPath.

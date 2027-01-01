@@ -49,11 +49,15 @@ func Run(opts Options) (*Report, error) {
 		rep.Files = append(rep.Files, f.RelPath)
 	}
 
+	// Build a lightweight repo path index once so stale-path checks can resolve
+	// monorepo/subpackage shorthand paths without extra filesystem walks.
+	pathIdx := buildRepoPathIndex(pathRoot)
+
 	// Per-file checks.
 	for _, f := range files {
 		rep.Findings = append(rep.Findings, checkUnicodeAndSecurity(f)...)
 		rep.Findings = append(rep.Findings, checkSecrets(f)...)
-		rep.Findings = append(rep.Findings, checkStalePaths(pathRoot, f)...)
+		rep.Findings = append(rep.Findings, checkStalePaths(pathRoot, pathIdx, f)...)
 	}
 
 	// Cross-file and memory-bloat checks.
