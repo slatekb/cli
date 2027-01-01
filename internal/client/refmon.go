@@ -21,24 +21,26 @@ type RefmonForkRequest struct {
 	Taint0                uint8    `json:"taint0"`
 	InterlocutorClearance []string `json:"interlocutor_clearance,omitempty"`
 	MaxProjectedBits      float64  `json:"max_projected_bits"`
+	AllowRawTainted       *bool    `json:"allow_raw_tainted,omitempty"`
 }
 
 // RefmonForkResponse is the JSON response from POST /v1/refmon/fork.
 type RefmonForkResponse struct {
-	Token        string   `json:"token"`
-	CapID        int64    `json:"cap_id"`
-	ParentID     int64    `json:"parent_id,omitempty"`
-	HomeSegID    int64    `json:"home_seg_id,omitempty"`
-	Compartment  string   `json:"compartment,omitempty"`
-	Compartments []string `json:"compartments,omitempty"`
-	TTLSeconds   int64    `json:"ttl_seconds,omitempty"`
-	TTL          string   `json:"ttl,omitempty"`
-	ExpiresAt    string   `json:"expires_at,omitempty"`
-	ExpiresAtMS  int64    `json:"expires_at_ms,omitempty"`
-	FaultBudget  int      `json:"fault_budget,omitempty"`
-	Budget       int      `json:"budget,omitempty"`
-	Net          bool     `json:"net,omitempty"`
-	Taint        uint8    `json:"taint,omitempty"`
+	Token           string   `json:"token"`
+	CapID           int64    `json:"cap_id"`
+	ParentID        int64    `json:"parent_id,omitempty"`
+	HomeSegID       int64    `json:"home_seg_id,omitempty"`
+	Compartment     string   `json:"compartment,omitempty"`
+	Compartments    []string `json:"compartments,omitempty"`
+	TTLSeconds      int64    `json:"ttl_seconds,omitempty"`
+	TTL             string   `json:"ttl,omitempty"`
+	ExpiresAt       string   `json:"expires_at,omitempty"`
+	ExpiresAtMS     int64    `json:"expires_at_ms,omitempty"`
+	FaultBudget     int      `json:"fault_budget,omitempty"`
+	Budget          int      `json:"budget,omitempty"`
+	Net             bool     `json:"net,omitempty"`
+	Taint           uint8    `json:"taint,omitempty"`
+	AllowRawTainted *bool    `json:"allow_raw_tainted,omitempty"`
 }
 
 // EffectiveCompartment returns a readable compartment string ("public" when empty).

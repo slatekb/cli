@@ -588,8 +588,7 @@ func runDashboard(cfg *config.Config, area string, args []string, stdout, stderr
 	}
 	text, err := DashboardExecute(cfg, c, client.Send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb: %v\n", err)
-		return 1
+		return handleCommandError("kb", err, c.JSON, stdout, stderr)
 	}
 	fmt.Fprint(stdout, text)
 	if c.JSON {

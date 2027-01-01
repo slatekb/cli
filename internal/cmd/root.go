@@ -15,6 +15,32 @@ import (
 	"github.com/slatekb/cli/internal/version"
 )
 
+// ExitStale is the distinct non-retryable exit code (outside sysexits.h 64-78 so
+// wrappers never confuse it with EX_TEMPFAIL) returned when the server rejects a
+// call with HTTP 409 ESTALE (terminal revoked-memory capability shootdown).
+const ExitStale = 86
+
+const staleHumanMessage = "ESTALE: previously read memory was revoked; kill this agent session, discard uncommitted workspace edits, and restart on a fresh capability"
+
+func handleCommandError(prefix string, err error, asJSON bool, stdout, stderr io.Writer) int {
+	if client.IsStaleError(err) {
+		if asJSON {
+			b, _ := json.Marshal(map[string]any{
+				"error":     staleHumanMessage,
+				"code":      "ESTALE",
+				"action":    "kill_and_restart",
+				"exit_code": ExitStale,
+			})
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			fmt.Fprintln(stderr, staleHumanMessage)
+		}
+		return ExitStale
+	}
+	fmt.Fprintf(stderr, "%s: %v\n", prefix, err)
+	return 1
+}
+
 // Usage prints the top-level CLI usage to w.
 func Usage(w io.Writer) {
 	fmt.Fprintf(w, `SlateKB kb %s: Local Scanner (kb scan), Knowledge (recall, remember, ...), Dashboards (kb dashboard), Artifacts (kb artifact)
@@ -28,9 +54,9 @@ Usage: kb <command> [arguments] [--json]
     [--expires-in SECONDS]   the entry reads as stale after that long (86400 = a day)
   get <id> | forget <id> | supersede <old-id> <new-id>
   fork --rw <home-seg-id> [--ro <id,...>] [--ttl 1h] [--fault-budget 5] [--net] [--tainted]
-    [--clearance TAGS] [--max-bits 8] [--json]   mint an attenuated child capability   (kb fork --help)
+    [--no-raw-tainted] [--clearance TAGS] [--max-bits 8] [--json]   mint an attenuated child capability   (kb fork --help)
   faults [--since 1h] [--json] | revoke (--entry <id> | --cap <id>) [--json]
-  verify-log [--file PATH] [--json]   verify hash-chained Merkle audit log locally
+  verify-log [--file PATH] [--pin-file PATH | --no-pin] [--repin] [--json]   verify hash-chained Merkle audit log locally
   dashboard list [--kind metrics|gallery|interactive] | get <slug> | put <slug> [--panels JSON | --spec JSON | --file F]
   dashboard dag <slug> --dag JSON | state <slug> [--since ID] | patch <slug> --state JSON
   dashboard promote <slug> | delete <slug>   (kb dashboard help for flags)
@@ -296,8 +322,7 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 
 	body, err := client.ExecuteTool(&cfg, "kb_"+cmd, payload, send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb: %v\n", err)
-		return 1
+		return handleCommandError("kb", err, asJSON, stdout, stderr)
 	}
 
 	if asJSON {

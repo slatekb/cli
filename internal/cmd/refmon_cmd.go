@@ -1,11 +1,15 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +33,7 @@ Options:
   --fault-budget <n>     max faults before child suspension (default 5)
   --net                  allow network egress (valid only for public compartment)
   --tainted              start capability with session taint=1
+  --no-raw-tainted       deny raw reads of untrusted tainted entries (monotonic)
   --clearance <tags>     comma-separated interlocutor clearance tags
   --max-bits <f64>       FIDES closed-type projection bit budget (default 8)
   --json                 output raw JSON response
@@ -63,12 +68,16 @@ Options:
 
 // VerifyLogUsage returns usage help for `kb verify-log`.
 func VerifyLogUsage() string {
-	return `Usage: kb verify-log [--file <path>] [--json]
+	return `Usage: kb verify-log [--file <path>] [--pin-file <path> | --no-pin] [--repin] [--json]
   Independently recompute every row_hash (slatekb.merkle_log.v3) and verify the
-  RFC 6962 Merkle head locally. Exits 1 if any row was tampered with or deleted.
+  RFC 6962 Merkle head locally. Exits 1 if any row was tampered with, deleted,
+  or rolled back relative to the client-pinned Merkle checkpoint.
 
 Options:
   --file <path>          verify a local exported JSON Merkle log (offline)
+  --pin-file <path>      path to Merkle root pin file (default: <config-dir>/merkle-pins.json)
+  --no-pin               disable client-side Merkle root pinning for this run
+  --repin                replace existing pin for this workspace after verifying internal log integrity
   --json                 output JSON verification report
   --help, -h             show this help
 `
@@ -149,7 +158,7 @@ func ParseForkArgs(args []string) (client.RefmonForkRequest, string, bool, error
 		"fork",
 		args,
 		[]string{"ro", "rw", "ttl", "fault-budget", "clearance", "max-bits"},
-		[]string{"net", "tainted", "json"},
+		[]string{"net", "tainted", "no-raw-tainted", "json"},
 	)
 	if err != nil {
 		return req, ttlLabel, false, err
@@ -207,6 +216,10 @@ func ParseForkArgs(args []string) (client.RefmonForkRequest, string, bool, error
 	if parseBoolFlagVal(f, "tainted") {
 		req.Taint0 = 1
 	}
+	if parseBoolFlagVal(f, "no-raw-tainted") {
+		allowRaw := false
+		req.AllowRawTainted = &allowRaw
+	}
 
 	if f.has("clearance") {
 		rawTags := splitCSV(f.get("clearance"))
@@ -229,8 +242,16 @@ func runFork(cfg *config.Config, args []string, stdout, stderr io.Writer, send c
 	}
 	res, raw, err := client.RefmonFork(cfg, req, send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb fork: %v\n", err)
-		return 1
+		return handleCommandError("kb fork", err, asJSON, stdout, stderr)
+	}
+	if req.AllowRawTainted != nil && !*req.AllowRawTainted {
+		if res.AllowRawTainted == nil || *res.AllowRawTainted {
+			if res.CapID > 0 {
+				_, _, _ = client.RefmonRevoke(cfg, client.RefmonRevokeRequest{CapID: res.CapID}, send)
+			}
+			fmt.Fprintf(stderr, "kb fork: server did not confirm allow_raw_tainted=false for --no-raw-tainted; minted capability %d was revoked\n", res.CapID)
+			return 1
+		}
 	}
 	if asJSON {
 		fmt.Fprintln(stdout, strings.TrimSpace(string(raw)))
@@ -339,12 +360,12 @@ func runFaults(cfg *config.Config, args []string, stdout, stderr io.Writer, send
 			since = raw
 		}
 	}
+	asJSON := parseBoolFlagVal(f, "json")
 	faults, raw, err := client.RefmonFaults(cfg, since, send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb faults: %v\n", err)
-		return 1
+		return handleCommandError("kb faults", err, asJSON, stdout, stderr)
 	}
-	if parseBoolFlagVal(f, "json") {
+	if asJSON {
 		fmt.Fprintln(stdout, strings.TrimSpace(string(raw)))
 		return 0
 	}
@@ -398,12 +419,12 @@ func runRevoke(cfg *config.Config, args []string, stdout, stderr io.Writer, send
 		}
 		req.CapID = id
 	}
+	asJSON := parseBoolFlagVal(f, "json")
 	rep, raw, err := client.RefmonRevoke(cfg, req, send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb revoke: %v\n", err)
-		return 1
+		return handleCommandError("kb revoke", err, asJSON, stdout, stderr)
 	}
-	if parseBoolFlagVal(f, "json") {
+	if asJSON {
 		fmt.Fprintln(stdout, strings.TrimSpace(string(raw)))
 		return 0
 	}
@@ -411,21 +432,115 @@ func runRevoke(cfg *config.Config, args []string, stdout, stderr io.Writer, send
 	return 0
 }
 
+func loadMerklePins(path string) (map[string]refmon.MerklePin, error) {
+	pins := make(map[string]refmon.MerklePin)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return pins, nil
+		}
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return pins, nil
+	}
+	if err := json.Unmarshal(raw, &pins); err != nil {
+		return nil, fmt.Errorf("invalid merkle pin file %s: %w", path, err)
+	}
+	return pins, nil
+}
+
+func saveMerklePins(path string, pins map[string]refmon.MerklePin) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(pins, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return config.WriteFileAtomic(path, data, 0o600)
+}
+
+func canonicalPinKeyURL(baseURL string) string {
+	u := strings.TrimSpace(baseURL)
+	if norm, err := config.NormalizeURL(u); err == nil {
+		return norm
+	}
+	return strings.TrimRight(u, "/")
+}
+
+func resolveWorkspacePinID(cfg *config.Config, head *refmon.MerkleLogHead, send client.SendFunc) string {
+	if head != nil {
+		if slug := strings.TrimSpace(head.Tenant); slug != "" {
+			return "tenant:" + slug
+		}
+	}
+	if send != nil {
+		if resp, err := send(cfg, &client.Request{Method: "GET", Path: "/v1/stats"}); err == nil && resp != nil && resp.Status >= 200 && resp.Status < 300 {
+			var doc map[string]any
+			if err := json.Unmarshal(resp.Body, &doc); err == nil {
+				for _, field := range []string{"tenant", "workspace"} {
+					if slug, ok := doc[field].(string); ok && strings.TrimSpace(slug) != "" {
+						return "tenant:" + strings.TrimSpace(slug)
+					}
+				}
+			}
+		}
+	}
+	if tok := strings.TrimSpace(cfg.Token); tok != "" {
+		sum := sha256.Sum256([]byte(tok))
+		return "key:" + hex.EncodeToString(sum[:])[:12]
+	}
+	return "anon"
+}
+
+func merklePinKey(baseURL, workspaceID string) string {
+	return canonicalPinKeyURL(baseURL) + "|" + workspaceID
+}
+
 func runVerifyLog(cfg *config.Config, args []string, stdout, stderr io.Writer, send client.SendFunc) int {
 	if wantsHelp(args) {
 		fmt.Fprint(stderr, VerifyLogUsage())
 		return 0
 	}
-	f, err := parseStrictFlags("verify-log", args, []string{"file"}, []string{"json"})
+	f, err := parseStrictFlags("verify-log", args, []string{"file", "pin-file"}, []string{"json", "no-pin", "repin"})
 	if err != nil {
 		fmt.Fprintf(stderr, "kb verify-log: %v\n", err)
 		return 2
 	}
 	asJSON := parseBoolFlagVal(f, "json")
+	noPin := parseBoolFlagVal(f, "no-pin")
+	repin := parseBoolFlagVal(f, "repin")
+	if f.has("pin-file") && noPin {
+		fmt.Fprintf(stderr, "kb verify-log: cannot combine --pin-file with --no-pin\n")
+		return 2
+	}
+	if repin && noPin {
+		fmt.Fprintf(stderr, "kb verify-log: cannot combine --repin with --no-pin\n")
+		return 2
+	}
+	explicitPinFile := ""
+	if f.has("pin-file") {
+		explicitPinFile = strings.TrimSpace(f.get("pin-file"))
+		if explicitPinFile == "" {
+			fmt.Fprintf(stderr, "kb verify-log: --pin-file requires a path\n")
+			return 2
+		}
+		expanded, err := config.ExpandHome(explicitPinFile, os.Getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "kb verify-log: --pin-file: %v\n", err)
+			return 2
+		}
+		explicitPinFile = expanded
+	}
 
 	var (
-		rows []refmon.MerkleLogRow
-		head *refmon.MerkleLogHead
+		rows    []refmon.MerkleLogRow
+		head    *refmon.MerkleLogHead
+		pinPath string
+		pinKey  string
 	)
 	if f.has("file") {
 		path := strings.TrimSpace(f.get("file"))
@@ -443,24 +558,99 @@ func runVerifyLog(cfg *config.Config, args []string, stdout, stderr io.Writer, s
 			fmt.Fprintf(stderr, "kb verify-log: %v\n", err)
 			return 1
 		}
+		// Offline mode only pins when --pin-file is explicitly provided.
+		if explicitPinFile != "" && !noPin {
+			pinPath = explicitPinFile
+			absPath, err := filepath.Abs(path)
+			if err != nil {
+				absPath = filepath.Clean(path)
+			}
+			pinKey = "file:" + absPath
+		}
 	} else {
 		var embeddedHead *refmon.MerkleLogHead
 		rows, embeddedHead, err = client.RefmonMerkleLog(cfg, send)
 		if err != nil {
-			fmt.Fprintf(stderr, "kb verify-log: fetch log: %v\n", err)
-			return 1
+			return handleCommandError("kb verify-log: fetch log", err, asJSON, stdout, stderr)
 		}
 		head, err = client.RefmonMerkleHead(cfg, send)
 		if err != nil {
-			fmt.Fprintf(stderr, "kb verify-log: fetch head: %v\n", err)
-			return 1
+			return handleCommandError("kb verify-log: fetch head", err, asJSON, stdout, stderr)
 		}
 		if head == nil {
 			head = embeddedHead
 		}
+		if head == nil {
+			fmt.Fprintf(stderr, "kb verify-log: server returned no merkle head\n")
+			return 1
+		}
+		if !noPin {
+			if explicitPinFile != "" {
+				pinPath = explicitPinFile
+			} else if cfgDir := config.DefaultConfigDir(os.Getenv); cfgDir != "" {
+				pinPath = filepath.Join(cfgDir, "merkle-pins.json")
+			} else {
+				fmt.Fprintf(stderr, "kb verify-log: cannot resolve pin file directory (HOME/XDG_CONFIG_HOME unset); pass --pin-file or --no-pin\n")
+				return 1
+			}
+			pinKey = merklePinKey(cfg.BaseURL, resolveWorkspacePinID(cfg, head, send))
+		}
 	}
 
-	res, verifyErr := refmon.VerifyMerkleLog(rows, head)
+	var (
+		res       *refmon.MerkleVerifyResult
+		verifyErr error
+	)
+	if pinPath != "" && pinKey != "" {
+		lockErr := withMerklePinLock(pinPath, func() error {
+			pins, err := loadMerklePins(pinPath)
+			if err != nil {
+				return err
+			}
+			var pinArg *refmon.MerklePin
+			existing, hasExisting := pins[pinKey]
+			if repin || !hasExisting {
+				pinArg = &refmon.MerklePin{}
+			} else {
+				p := existing
+				pinArg = &p
+			}
+			res, verifyErr = refmon.VerifyMerkleLogWithPin(rows, head, pinArg)
+			if verifyErr != nil {
+				return nil
+			}
+			lastRowHash := ""
+			if len(rows) > 0 {
+				lastRowHash = strings.ToLower(strings.TrimSpace(rows[len(rows)-1].RowHash))
+			}
+			newPin := refmon.MerklePin{
+				TreeSize:    int64(res.RowsVerified),
+				MerkleRoot:  res.ComputedRoot,
+				LastRowHash: lastRowHash,
+				VerifiedAt:  time.Now().Unix(),
+			}
+			// Never regress TreeSize unless --repin was explicitly requested.
+			if !repin && hasExisting && existing.TreeSize > newPin.TreeSize {
+				res.OK = false
+				res.PinStatus = "mismatch"
+				verifyErr = fmt.Errorf("rollback/truncation detected: log shrank from pinned size %d to %d", existing.TreeSize, newPin.TreeSize)
+				res.Error = verifyErr.Error()
+				return nil
+			}
+			if repin && hasExisting {
+				res.PinStatus = "repinned"
+			}
+			pins[pinKey] = newPin
+			return saveMerklePins(pinPath, pins)
+		})
+		if lockErr != nil {
+			fmt.Fprintf(stderr, "kb verify-log: pin file: %v\n", lockErr)
+			return 1
+		}
+	} else {
+		res, verifyErr = refmon.VerifyMerkleLogWithPin(rows, head, nil)
+	}
+
 	if asJSON {
 		b, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Fprintln(stdout, string(b))
@@ -474,10 +664,10 @@ func runVerifyLog(cfg *config.Config, args []string, stdout, stderr io.Writer, s
 		return 1
 	}
 	if res.RowsVerified == 0 {
-		fmt.Fprintf(stdout, "OK  verified 0 rows (empty log)\n  merkle_root: %s\n", res.ComputedRoot)
+		fmt.Fprintf(stdout, "OK  verified 0 rows (empty log)\n  merkle_root: %s\n  pin_status:  %s\n", res.ComputedRoot, res.PinStatus)
 		return 0
 	}
-	fmt.Fprintf(stdout, "OK  verified %d row(s) (seq %d..%d)\n  merkle_root: %s\n",
-		res.RowsVerified, res.FirstSeq, res.LastSeq, res.ComputedRoot)
+	fmt.Fprintf(stdout, "OK  verified %d row(s) (seq %d..%d)\n  merkle_root: %s\n  pin_status:  %s\n",
+		res.RowsVerified, res.FirstSeq, res.LastSeq, res.ComputedRoot, res.PinStatus)
 	return 0
 }

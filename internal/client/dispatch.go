@@ -573,19 +573,57 @@ func prepareDashboardTool(cfg *config.Config, asked string, args map[string]any)
 }
 
 func hasTag(entry map[string]any, tag string) bool {
-	tags, ok := entry["tags"].([]any)
-	if !ok {
-		return false
-	}
-	for _, t := range tags {
-		if s, ok := t.(string); ok && s == tag {
-			return true
+	switch tags := entry["tags"].(type) {
+	case []any:
+		for _, t := range tags {
+			if s, ok := t.(string); ok && s == tag {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range tags {
+			if s == tag {
+				return true
+			}
 		}
 	}
 	return false
 }
 
+// isEndorsedDirective reports whether entry is a Formalism v3 endorsed directive (I10).
+// Requires kind == "directive" AND grade == "endorsed" AND taint == 0 (never OR).
+func isEndorsedDirective(entry map[string]any) bool {
+	if !strings.EqualFold(strArg(entry, "kind"), "directive") {
+		return false
+	}
+	if !strings.EqualFold(strArg(entry, "grade"), "endorsed") {
+		return false
+	}
+	if raw, ok := entry["taint"]; ok && raw != nil {
+		switch v := raw.(type) {
+		case float64:
+			if v != 0 {
+				return false
+			}
+		case int:
+			if v != 0 {
+				return false
+			}
+		case int64:
+			if v != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func entryMatches(cfg *config.Config, entry map[string]any, args map[string]any) bool {
+	if isEndorsedDirective(entry) {
+		return true
+	}
 	proj := argDefault(args, "project", cfg.Project)
 	if proj != "" {
 		if ep, _ := entry["project"].(string); ep != proj {
@@ -644,26 +682,36 @@ func ResponseEntries(root map[string]any) []any {
 }
 
 // FilterEntries applies client-side recall/list/about filters and returns JSON bytes.
+// Endorsed directives (kind == "directive" && grade == "endorsed" && taint == 0) are always
+// preserved at the top of the result list and do not consume the limit for non-directive hits (I10).
 func FilterEntries(cfg *config.Config, root map[string]any, args map[string]any) ([]byte, error) {
 	entries := ResponseEntries(root)
 	limit := int64(20)
 	if lim, ok := intArg(args, "limit"); ok && lim > 0 {
 		limit = lim
 	}
-	filtered := make([]any, 0, len(entries))
+	directives := make([]any, 0)
+	others := make([]any, 0, len(entries))
 	for _, item := range entries {
-		if int64(len(filtered)) >= limit {
-			break
-		}
 		em, ok := item.(map[string]any)
 		if !ok {
+			continue
+		}
+		if isEndorsedDirective(em) {
+			directives = append(directives, em)
 			continue
 		}
 		if !entryMatches(cfg, em, args) {
 			continue
 		}
-		filtered = append(filtered, em)
+		others = append(others, em)
 	}
+	if int64(len(others)) > limit {
+		others = others[:limit]
+	}
+	filtered := make([]any, 0, len(directives)+len(others))
+	filtered = append(filtered, directives...)
+	filtered = append(filtered, others...)
 	return json.Marshal(map[string]any{
 		"entries": filtered,
 		"count":   len(filtered),
@@ -684,12 +732,36 @@ func unwrapRemoteMCP(toolName string, body []byte) ([]byte, error) {
 		return json.Marshal(root["result"])
 	}
 	if isErr, _ := result["isError"].(bool); isErr {
+		txt := ""
 		if content, ok := result["content"].([]any); ok && len(content) > 0 {
 			if first, ok := content[0].(map[string]any); ok {
-				if txt, ok := first["text"].(string); ok {
-					return nil, fmt.Errorf("%s: %s", toolName, txt)
+				if s, ok := first["text"].(string); ok {
+					txt = s
 				}
 			}
+		}
+		if sc, ok := result["structuredContent"].(map[string]any); ok {
+			code := strings.TrimSpace(strArg(sc, "code"))
+			scErr := strings.TrimSpace(strArg(sc, "error"))
+			scStatus, _ := intArg(sc, "status")
+			if code == "ESTALE" || (scStatus == 409 && (scErr == "ESTALE" || strings.HasPrefix(scErr, "ESTALE:"))) {
+				msg := scErr
+				if msg == "" {
+					msg = txt
+				}
+				if msg == "" {
+					msg = "ESTALE:ESTALE"
+				}
+				return nil, &HTTPStatusError{
+					Status: 409,
+					Code:   "ESTALE",
+					Msg:    msg,
+					Body:   string(body),
+				}
+			}
+		}
+		if txt != "" {
+			return nil, fmt.Errorf("%s: %s", toolName, txt)
 		}
 		return nil, fmt.Errorf("%s failed", toolName)
 	}
@@ -729,7 +801,7 @@ func ExecuteTool(cfg *config.Config, name string, args map[string]any, send Send
 		}
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.Status, string(resp.Body))
+		return nil, HTTPError(resp)
 	}
 
 	if remoteMCP {

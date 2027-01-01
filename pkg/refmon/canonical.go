@@ -145,7 +145,18 @@ func DirectiveRootDigest(r *SignedDirectiveRoot) [32]byte {
 
 // ShareDigest returns the canonical message digest signed by a human key
 // for a SignedShare confidentiality downgrade (I11).
+// When ClearTaint is true, a distinct canonical domain ("slatekb.share.clear_taint.v3")
+// is used so signatures over ClearTaint=false cannot be replayed as ClearTaint=true.
 func ShareDigest(s *SignedShare) [32]byte {
+	if s.ClearTaint {
+		w := NewCanonicalWriter("slatekb.share.clear_taint.v3")
+		w.WriteBytes(s.Bytes)
+		w.WriteCompartment(s.From)
+		w.WriteCompartment(s.To)
+		w.WriteU8(s.RequesterTaint)
+		w.WriteU8(1)
+		return w.Sum256()
+	}
 	w := NewCanonicalWriter("slatekb.share.v3")
 	w.WriteBytes(s.Bytes)
 	w.WriteCompartment(s.From)

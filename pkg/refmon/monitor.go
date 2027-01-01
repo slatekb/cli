@@ -35,6 +35,7 @@ type WriteRequest struct {
 	Kind    Kind
 	Title   string
 	Payload string
+	Tags    []string
 	Parents []int64 // required non-empty anchored same-compartment IDs for KindDerived (I7)
 }
 
@@ -211,6 +212,7 @@ func (m *Monitor) MintRootCapability(spec ForkSpec) (*Capability, *OpError) {
 		Budget:                spec.Budget,
 		BoundKeyID:            spec.BoundKeyID,
 		InterlocutorClearance: spec.InterlocutorClearance,
+		DenyRawTainted:        spec.DenyRawTainted,
 	}
 	m.caps[capObj.ID] = capObj
 	return cloneCap(capObj), nil
@@ -326,6 +328,7 @@ func (m *Monitor) forkInternal(parentID int64, spec ForkSpec, fromControlPlane b
 		Budget:                budget,
 		BoundKeyID:            spec.BoundKeyID,
 		InterlocutorClearance: spec.InterlocutorClearance,
+		DenyRawTainted:        parent.DenyRawTainted || spec.DenyRawTainted,
 	}
 	m.caps[child.ID] = child
 	m.capChildren[parent.ID] = append(m.capChildren[parent.ID], child.ID)
@@ -341,7 +344,6 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 		return nil, err
 	}
 	if m.pendingStale[capID] {
-		delete(m.pendingStale, capID)
 		return nil, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
 	}
 
@@ -453,7 +455,6 @@ func (m *Monitor) Get(capID, entryID int64, raw bool) (*ReadHit, *OpError) {
 		return nil, err
 	}
 	if m.pendingStale[capID] {
-		delete(m.pendingStale, capID)
 		return nil, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
 	}
 	e, ok := m.entries[entryID]
@@ -472,6 +473,9 @@ func (m *Monitor) Get(capID, entryID int64, raw bool) (*ReadHit, *OpError) {
 	headerOnly := false
 	if e.Grade == GradeUntrusted && e.Taint == 1 {
 		if raw {
+			if c.DenyRawTainted {
+				return nil, m.recordFaultLocked(c, ReasonPerm)
+			}
 			// I5 + H1: reading untrusted tainted body flips taint across the holder's RootID tree.
 			m.taintTreeLocked(c)
 		} else {
@@ -491,6 +495,9 @@ func (m *Monitor) ProjectClosedType(capID, entryID int64, domainSize int) (taint
 	c, err := m.activeCapLocked(capID)
 	if err != nil {
 		return false, err
+	}
+	if m.pendingStale[capID] {
+		return false, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
 	}
 	e, ok := m.entries[entryID]
 	if !ok {
@@ -530,7 +537,6 @@ func (m *Monitor) Write(capID int64, req WriteRequest) (*Entry, *OpError) {
 		return nil, err
 	}
 	if m.pendingStale[capID] {
-		delete(m.pendingStale, capID)
 		return nil, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
 	}
 	home := m.segments[c.HomeSegID]
@@ -563,11 +569,12 @@ func (m *Monitor) Write(capID int64, req WriteRequest) (*Entry, *OpError) {
 		SegmentID:     home.ID,
 		Compartment:   home.Compartment,
 		Kind:          req.Kind,
-		Grade:         GradeUntrusted, // I4: all model prose & derived entries are untrusted
+		Grade:         GradeUntrusted,            // I4: all model prose & derived entries are untrusted
 		Taint:         m.effectiveTaintLocked(c), // I5 + H1: write inherits holder root taint
 		Held:          held,
 		Title:         req.Title,
 		Payload:       req.Payload,
+		Tags:          cloneTags(req.Tags),
 		ContentSHA256: EntryContentHash(home.Compartment, req.Kind, req.Title, req.Payload, SlotKey{}, parents),
 		WriterCapID:   c.ID,
 		Parents:       parents,
@@ -590,7 +597,6 @@ func (m *Monitor) Supersede(capID int64, req SupersedeRequest) (*Entry, *OpError
 		return nil, err
 	}
 	if m.pendingStale[capID] {
-		delete(m.pendingStale, capID)
 		return nil, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
 	}
 	home := m.segments[c.HomeSegID]
@@ -632,6 +638,7 @@ func (m *Monitor) Supersede(capID int64, req SupersedeRequest) (*Entry, *OpError
 		Held:          held,
 		Title:         req.Write.Title,
 		Payload:       req.Write.Payload,
+		Tags:          cloneTags(req.Write.Tags),
 		ContentSHA256: EntryContentHash(home.Compartment, KindNote, req.Write.Title, req.Write.Payload, SlotKey{}, nil),
 		WriterCapID:   c.ID,
 		CreatedAt:     m.now(),
@@ -789,6 +796,7 @@ func (m *Monitor) SignDirectiveRoot(root SignedDirectiveRoot, targetSegID int64,
 			Taint:         0,
 			Title:         d.Title,
 			Payload:       d.Payload,
+			Tags:          cloneTags(d.Tags),
 			ContentSHA256: root.LeafHashes[i],
 			CreatedAt:     m.now(),
 		}
@@ -820,6 +828,10 @@ func (m *Monitor) SignShare(share SignedShare, targetSegID int64, title string) 
 	}
 	payload := string(share.Bytes)
 	held := HasDisallowedInvisibleUnicode(title) || HasDisallowedInvisibleUnicode(payload)
+	entryTaint := share.RequesterTaint
+	if share.ClearTaint {
+		entryTaint = 0
+	}
 	newID := m.allocEntryIDLocked(seg.ID)
 	e := &Entry{
 		ID:            newID,
@@ -828,7 +840,7 @@ func (m *Monitor) SignShare(share SignedShare, targetSegID int64, title string) 
 		Compartment:   seg.Compartment,
 		Kind:          KindNote,
 		Grade:         GradeUntrusted,
-		Taint:         share.RequesterTaint,
+		Taint:         entryTaint,
 		Held:          held,
 		Title:         title,
 		Payload:       payload,
@@ -1042,10 +1054,13 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 	}
 	title := e.Title
 	body := e.Payload
+	var tags []string
 	if headerOnly {
-		// M3: never pass untrusted tainted titles raw to clean readers.
+		// M3: never pass untrusted tainted titles or tags raw to clean readers.
 		title = "[tainted]"
 		body = ""
+	} else {
+		tags = cloneTags(e.Tags)
 	}
 	return ReadHit{
 		EntryID:     e.ID,
@@ -1057,6 +1072,7 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 		Taint:       e.Taint,
 		Title:       title,
 		Body:        body,
+		Tags:        tags,
 		HeaderOnly:  headerOnly,
 		Current:     m.isCurrentLocked(e),
 		ContentHash: e.ContentSHA256,
@@ -1182,8 +1198,16 @@ func cloneCap(c *Capability) *Capability {
 	return &cp
 }
 
+func cloneTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	return append([]string(nil), tags...)
+}
+
 func cloneEntry(e *Entry) *Entry {
 	cp := *e
+	cp.Tags = cloneTags(e.Tags)
 	cp.Parents = append([]int64(nil), e.Parents...)
 	if e.Warrant != nil {
 		w := *e.Warrant

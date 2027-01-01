@@ -575,8 +575,7 @@ func runArtifact(cfg *config.Config, args []string, stdout, stderr io.Writer) in
 	}
 	text, err := ArtifactExecute(cfg, c, time.Now().UnixMilli(), client.Send)
 	if err != nil {
-		fmt.Fprintf(stderr, "kb: %v\n", err)
-		return 1
+		return handleCommandError("kb", err, c.JSON, stdout, stderr)
 	}
 	fmt.Fprint(stdout, text)
 	return 0

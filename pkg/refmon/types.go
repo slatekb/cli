@@ -234,6 +234,7 @@ type Entry struct {
 	Held          bool  // visibility flag (Unicode allowlist violation or hold)
 	Title         string
 	Payload       string
+	Tags          []string
 	ContentSHA256 [32]byte
 	WriterCapID   int64
 	Parents       []int64 // non-empty anchored same-compartment FKs for KindDerived
@@ -265,6 +266,7 @@ type Capability struct {
 	Revoked               bool
 	BoundKeyID            string
 	InterlocutorClearance Compartment
+	DenyRawTainted        bool
 }
 
 // ForkSpec specifies an attenuated child capability.
@@ -278,6 +280,7 @@ type ForkSpec struct {
 	Budget                int
 	BoundKeyID            string
 	InterlocutorClearance Compartment
+	DenyRawTainted        bool
 }
 
 // SignedDirectiveRoot is the monotonic human-signed instruction root (I10).
@@ -292,11 +295,14 @@ type SignedDirectiveRoot struct {
 
 // SignedShare is the sole confidentiality downgrader (I11): human WebAuthn
 // signature over exact bytes <= 2 KiB, C_from, C_to, and requester taint.
+// Setting ClearTaint=true uses a distinct canonical signing domain so a human
+// can explicitly endorse clearing taint on the shared entry.
 type SignedShare struct {
 	Bytes          []byte
 	From           Compartment
 	To             Compartment
 	RequesterTaint uint8
+	ClearTaint     bool
 	Signature      []byte
 }
 
@@ -329,6 +335,7 @@ type ReadHit struct {
 	Taint       uint8
 	Title       string
 	Body        string // empty when Grade==Untrusted && Taint==1 (header only)
+	Tags        []string
 	HeaderOnly  bool
 	Current     bool
 	ContentHash [32]byte

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,15 +110,59 @@ func Send(cfg *config.Config, req *Request) (*Response, error) {
 	}, nil
 }
 
-// HTTPError formats an HTTP error response, extracting JSON {"error": "..."} when present.
+// HTTPStatusError represents a non-2xx HTTP response from the SlateKB server.
+type HTTPStatusError struct {
+	Status int
+	Code   string
+	Msg    string
+	Body   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.Msg != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.Status, e.Msg)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Body)
+}
+
+// IsStale reports whether this HTTP error represents a Formalism v3 ESTALE
+// capability shootdown (HTTP 409 with Code == "ESTALE" or Msg prefixed with "ESTALE:").
+func (e *HTTPStatusError) IsStale() bool {
+	if e == nil || e.Status != http.StatusConflict {
+		return false
+	}
+	if strings.TrimSpace(e.Code) == "ESTALE" {
+		return true
+	}
+	msg := strings.TrimSpace(e.Msg)
+	return msg == "ESTALE" || strings.HasPrefix(msg, "ESTALE:")
+}
+
+// IsStaleError reports whether err (or any wrapped error) is an HTTP 409 ESTALE error.
+func IsStaleError(err error) bool {
+	var httpErr *HTTPStatusError
+	if errors.As(err, &httpErr) {
+		return httpErr.IsStale()
+	}
+	return false
+}
+
+// HTTPError formats an HTTP error response, extracting JSON {"error": "...", "code": "..."} when present.
 func HTTPError(resp *Response) error {
+	httpErr := &HTTPStatusError{
+		Status: resp.Status,
+		Body:   string(resp.Body),
+	}
 	var parsed map[string]any
 	if err := json.Unmarshal(resp.Body, &parsed); err == nil {
 		if msg, ok := parsed["error"].(string); ok && msg != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.Status, msg)
+			httpErr.Msg = msg
+		}
+		if code, ok := parsed["code"].(string); ok && code != "" {
+			httpErr.Code = code
 		}
 	}
-	return fmt.Errorf("HTTP %d: %s", resp.Status, string(resp.Body))
+	return httpErr
 }
 
 // SendDashboards sends a request under /v1/dashboards, falling back to /v1/apps if an
