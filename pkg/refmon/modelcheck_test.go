@@ -515,4 +515,53 @@ func TestAdversarialRegressions(t *testing.T) {
 	if !HasDisallowedInvisibleUnicode("safe text \U000E0069\U000E0067") {
 		t.Fatal("Unicode allowlist missed Unicode Tag smuggling U+E0000..E007F")
 	}
+
+	// C1 regression: high-compartment capability MUST NOT fork downward into {w} or enable Net.
+	highCap, e := m.MintRootCapability(ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead, segWA.ID: PermRead | PermWrite}, HomeSegID: segWA.ID, Budget: 5, InterlocutorClearance: compWA,
+	})
+	if e != nil {
+		t.Fatalf("mint highCap: %v", e)
+	}
+	if _, e := m.Fork(highCap.ID, ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead | PermWrite}, HomeSegID: segW.ID, Budget: 2, InterlocutorClearance: compW,
+	}); e == nil {
+		t.Fatal("C1 violated: agent capability forked downward from {w,a} to {w}")
+	}
+	if _, e := m.Fork(highCap.ID, ForkSpec{
+		Mounts: map[int64]Perm{segPub.ID: PermRead | PermWrite}, HomeSegID: segPub.ID, Net: true, Budget: 2, InterlocutorClearance: compPub,
+	}); e == nil {
+		t.Fatal("C1 violated: agent capability forked a net-enabled child")
+	}
+
+	// H1 regression: taint and FIDES projection budget are shared across holder's RootID tree.
+	taintedWriter, _ := m.MintRootCapability(ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead | PermWrite}, HomeSegID: segW.ID, Budget: 5, Taint0: 1, InterlocutorClearance: compW,
+	})
+	taintedNote2, _ := m.Write(taintedWriter.ID, WriteRequest{Kind: KindNote, Title: "evil title payload", Payload: "from external issue"})
+	cleanParent, _ := m.MintRootCapability(ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead | PermWrite}, HomeSegID: segW.ID, Budget: 5, MaxProjectedBits: 2.0, InterlocutorClearance: compW,
+	})
+	cleanChild1, e := m.Fork(cleanParent.ID, ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead | PermWrite}, HomeSegID: segW.ID, Budget: 5, MaxProjectedBits: 2.0, InterlocutorClearance: compW,
+	})
+	if e != nil {
+		t.Fatalf("fork cleanChild1: %v", e)
+	}
+	// Child1 reads tainted raw -> parent MUST become tainted too (prevents launder-via-parent!).
+	if _, e := m.Get(cleanChild1.ID, taintedNote2.ID, true); e != nil {
+		t.Fatalf("Get raw: %v", e)
+	}
+	pAfter, _ := m.CapabilityState(cleanParent.ID)
+	if pAfter.Taint != 1 {
+		t.Fatal("H1 violated: child reading tainted raw left parent clean (Taint=0)")
+	}
+	// M3 regression: header-only tainted read MUST NOT expose raw tainted title.
+	freshClean, _ := m.MintRootCapability(ForkSpec{
+		Mounts: map[int64]Perm{segW.ID: PermRead}, HomeSegID: segW.ID, Budget: 5, InterlocutorClearance: compW,
+	})
+	h, e := m.Get(freshClean.ID, taintedNote2.ID, false)
+	if e != nil || !h.HeaderOnly || h.Title != "[tainted]" || h.Body != "" {
+		t.Fatalf("M3 violated: tainted header leaked title/body: %+v err=%v", h, e)
+	}
 }

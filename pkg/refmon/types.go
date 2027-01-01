@@ -248,15 +248,16 @@ type Entry struct {
 // C_cap = C(home) and monotone session taint t in {0, 1}.
 type Capability struct {
 	ID                    int64
+	RootID                int64 // root capability of holder tree (H1: shared taint & FIDES bit budget)
 	ParentID              int64
 	Mounts                map[int64]Perm
 	HomeSegID             int64
 	Compartment           Compartment // static: equals C(home)
 	Net                   bool        // I3: Net => Compartment.IsEmpty()
 	Taint0                uint8
-	Taint                 uint8 // monotone 0 -> 1
+	Taint                 uint8 // monotone 0 -> 1 (propagates across RootID tree)
 	ProjectedBits         float64
-	MaxProjectedBits      float64 // FIDES bounded-capacity threshold B
+	MaxProjectedBits      float64 // FIDES bounded-capacity threshold B (charged on RootID)
 	ExpiresAt             time.Time
 	Budget                int
 	FaultsUsed            int

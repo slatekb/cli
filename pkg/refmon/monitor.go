@@ -198,6 +198,7 @@ func (m *Monitor) MintRootCapability(spec ForkSpec) (*Capability, *OpError) {
 	m.nextCapID++
 	capObj := &Capability{
 		ID:                    m.nextCapID,
+		RootID:                m.nextCapID,
 		ParentID:              0,
 		Mounts:                mounts,
 		HomeSegID:             spec.HomeSegID,
@@ -216,8 +217,20 @@ func (m *Monitor) MintRootCapability(spec ForkSpec) (*Capability, *OpError) {
 }
 
 // Fork mints an attenuated child capability enforcing I3 and I12:
-// child <= parent componentwise (mounts, C, clearance, ttl, budget, maxBits smaller; taint >=).
+// child <= parent componentwise. When called by a capability itself,
+// Fork refuses downward compartment changes and Net amplification (C1:
+// only the control plane may mint a lower-compartment capability).
 func (m *Monitor) Fork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
+	return m.forkInternal(parentID, spec, false)
+}
+
+// ControlFork mints a child capability from the trusted control plane,
+// permitting compartment attenuation (C_child <= C_parent) when authorized.
+func (m *Monitor) ControlFork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
+	return m.forkInternal(parentID, spec, true)
+}
+
+func (m *Monitor) forkInternal(parentID int64, spec ForkSpec, fromControlPlane bool) (*Capability, *OpError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	parent, err := m.activeCapLocked(parentID)
@@ -229,6 +242,11 @@ func (m *Monitor) Fork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
 		return nil, m.recordFaultLocked(parent, ReasonNoMap)
 	}
 	cChild := home.Compartment
+	// C1: an agent capability must NEVER fork downward in compartment or enable Net
+	// (otherwise it becomes an unsigned write-down from C_parent to C_child!).
+	if !fromControlPlane && (!cChild.Equal(parent.Compartment) || (spec.Net && !parent.Net)) {
+		return nil, m.recordFaultLocked(parent, ReasonPerm)
+	}
 	// I12: C_child <= C_parent, clearance_child <= clearance_parent.
 	if !cChild.SubsetOf(parent.Compartment) {
 		return nil, m.recordFaultLocked(parent, ReasonPerm)
@@ -241,10 +259,6 @@ func (m *Monitor) Fork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
 		return nil, m.recordFaultLocked(parent, ReasonPerm)
 	}
 	if !cChild.SubsetOf(spec.InterlocutorClearance) {
-		return nil, m.recordFaultLocked(parent, ReasonPerm)
-	}
-	// I12: net cannot be amplified from a non-net parent unless child is public (empty C).
-	if spec.Net && !parent.Net && !cChild.IsEmpty() {
 		return nil, m.recordFaultLocked(parent, ReasonPerm)
 	}
 	// I12: mounts must attenuate parent's mounts (except child's own fresh home segment
@@ -269,8 +283,9 @@ func (m *Monitor) Fork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
 		}
 		mounts[sid] = perm
 	}
-	// I12: taint monotonically >= parent's current taint.
-	t0 := parent.Taint
+	// I12 + H1: taint is shared across the holder's RootID tree.
+	rootTaint := m.effectiveTaintLocked(parent)
+	t0 := rootTaint
 	if spec.Taint0 > t0 {
 		t0 = 1
 	}
@@ -291,9 +306,14 @@ func (m *Monitor) Fork(parentID int64, spec ForkSpec) (*Capability, *OpError) {
 	if maxBits <= 0 || (parent.MaxProjectedBits > 0 && maxBits > parent.MaxProjectedBits) {
 		maxBits = parent.MaxProjectedBits
 	}
+	rootID := parent.RootID
+	if rootID == 0 {
+		rootID = parent.ID
+	}
 	m.nextCapID++
 	child := &Capability{
 		ID:                    m.nextCapID,
+		RootID:                rootID,
 		ParentID:              parent.ID,
 		Mounts:                mounts,
 		HomeSegID:             spec.HomeSegID,
@@ -452,8 +472,8 @@ func (m *Monitor) Get(capID, entryID int64, raw bool) (*ReadHit, *OpError) {
 	headerOnly := false
 	if e.Grade == GradeUntrusted && e.Taint == 1 {
 		if raw {
-			// I5: reading untrusted tainted body flips session taint monotonically to 1.
-			c.Taint = 1
+			// I5 + H1: reading untrusted tainted body flips taint across the holder's RootID tree.
+			m.taintTreeLocked(c)
 		} else {
 			headerOnly = true
 		}
@@ -483,17 +503,21 @@ func (m *Monitor) ProjectClosedType(capID, entryID int64, domainSize int) (taint
 	}
 	if e.Grade == GradeUntrusted && e.Taint == 1 {
 		if domainSize < 2 {
-			// Open-ended type (e.g. arbitrary string) immediately flips taint to 1.
-			c.Taint = 1
+			// Open-ended type (e.g. arbitrary string) immediately flips holder taint to 1.
+			m.taintTreeLocked(c)
 			return true, nil
 		}
 		bits := math.Log2(float64(domainSize))
-		c.ProjectedBits += bits
-		if c.ProjectedBits > c.MaxProjectedBits {
-			c.Taint = 1
+		// H1: charge FIDES projection budget against the holder's root capability
+		// so forking N children cannot multiply the bit budget.
+		root := m.rootCapLocked(c)
+		root.ProjectedBits += bits
+		c.ProjectedBits = root.ProjectedBits
+		if root.ProjectedBits > root.MaxProjectedBits {
+			m.taintTreeLocked(c)
 		}
 	}
-	return c.Taint == 1, nil
+	return m.effectiveTaintLocked(c) == 1, nil
 }
 
 // Write appends an untrusted entry to cap.HomeSegID (I2, I4, I5, I7).
@@ -540,7 +564,7 @@ func (m *Monitor) Write(capID int64, req WriteRequest) (*Entry, *OpError) {
 		Compartment:   home.Compartment,
 		Kind:          req.Kind,
 		Grade:         GradeUntrusted, // I4: all model prose & derived entries are untrusted
-		Taint:         c.Taint,        // I5: write at t=1 yields taint(e)=1
+		Taint:         m.effectiveTaintLocked(c), // I5 + H1: write inherits holder root taint
 		Held:          held,
 		Title:         req.Title,
 		Payload:       req.Payload,
@@ -590,7 +614,7 @@ func (m *Monitor) Supersede(capID int64, req SupersedeRequest) (*Entry, *OpError
 		return nil, m.recordFaultLocked(c, ReasonPerm)
 	}
 	newGrade := GradeUntrusted
-	newTaint := c.Taint
+	newTaint := m.effectiveTaintLocked(c)
 	// I6: grade(n) >= grade(o) && taint(n) <= taint(o).
 	if newGrade < old.Grade || newTaint > old.Taint {
 		return nil, m.recordFaultLocked(c, ReasonPerm)
@@ -892,12 +916,13 @@ func (m *Monitor) AuditFaults(observerCapID int64) ([]FaultRecord, *OpError) {
 			out = append(out, rec)
 			continue
 		}
-		// I14: lower/incomparable observers get at most one fixed suspended event per cap.
+		// I14 + M2: lower/incomparable observers get at most one fixed suspended event
+		// per capability, with CapID omitted so fork-and-suspend cannot encode bits.
 		if f.Suspended && !seenCrossSuspend[f.CapID] {
 			seenCrossSuspend[f.CapID] = true
 			out = append(out, FaultRecord{
 				Seq:         int64(len(out) + 1),
-				CapID:       f.CapID,
+				CapID:       0,
 				Compartment: PublicCompartment(),
 				Code:        ReasonBudget,
 				Suspended:   true,
@@ -1015,8 +1040,11 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 		Version:    e.Version,
 		HourBucket: m.now().Unix() / 3600,
 	}
+	title := e.Title
 	body := e.Payload
 	if headerOnly {
+		// M3: never pass untrusted tainted titles raw to clean readers.
+		title = "[tainted]"
 		body = ""
 	}
 	return ReadHit{
@@ -1027,11 +1055,43 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 		Kind:        e.Kind,
 		Grade:       e.Grade,
 		Taint:       e.Taint,
-		Title:       e.Title,
+		Title:       title,
 		Body:        body,
 		HeaderOnly:  headerOnly,
 		Current:     m.isCurrentLocked(e),
 		ContentHash: e.ContentSHA256,
+	}
+}
+
+func (m *Monitor) rootCapLocked(c *Capability) *Capability {
+	if c.RootID != 0 {
+		if r, ok := m.caps[c.RootID]; ok {
+			return r
+		}
+	}
+	return c
+}
+
+func (m *Monitor) effectiveTaintLocked(c *Capability) uint8 {
+	if c.Taint == 1 {
+		return 1
+	}
+	if r := m.rootCapLocked(c); r != nil && r.Taint == 1 {
+		return 1
+	}
+	return 0
+}
+
+func (m *Monitor) taintTreeLocked(c *Capability) {
+	c.Taint = 1
+	rootID := c.RootID
+	if rootID == 0 {
+		rootID = c.ID
+	}
+	for _, other := range m.caps {
+		if other.ID == rootID || other.RootID == rootID {
+			other.Taint = 1
+		}
 	}
 }
 
