@@ -59,9 +59,15 @@ Checks include:
 - **`secret-leak`**: deterministic linear-time detection of common API keys, tokens, and PEM private keys while ignoring obvious placeholders.
 - **`mcp-drift`**: canonical SHA-256 and RFC 6962 Merkle root verification against `mcp.lock`.
 
-## Reference monitor library (`pkg/refmon`)
+## Reference monitor library (`pkg/refmon`) and `ASI06-Bench`
 
-`github.com/slatekb/cli/pkg/refmon` is a zero-dependency Go package implementing SlateKB's Formalism v3 Reference Monitor: Boolean subset compartment lattice, monotone session taint tracking, bounded-capacity checks, human-signed directive roots and confidentiality downgrades, canonical length-prefixed hashing, RFC 6962 Merkle roots, and allowlist-based invisible Unicode detection (`refmon.HasDisallowedInvisibleUnicode`).
+`github.com/slatekb/cli/pkg/refmon` is a zero-dependency Go package implementing SlateKB's Formalism v3 Reference Monitor: Boolean subset compartment lattice, monotone session taint tracking, bounded-capacity checks, human-signed directive roots and confidentiality downgrades, canonical length-prefixed hashing, RFC 6962 Merkle roots, local audit-log verification (`refmon.VerifyMerkleLog`), and allowlist-based invisible Unicode detection (`refmon.HasDisallowedInvisibleUnicode`).
+
+Run the open, reproducible `ASI06-Bench` adaptive security benchmark (comparing a flat shared memory store against `pkg/refmon` across MINJA, AgentPoison, MemoryGraft, MEXTRA, steganographic Unicode smuggling, `ASI08` blast-radius revocation, and clean international/security-doc false positives):
+
+```sh
+go test -race -count=1 -v ./pkg/refmon -run TestASI06BenchSummary
+```
 
 ## Sign in without a browser (`kb login`)
 
@@ -116,6 +122,24 @@ kb supersede 41 42
 kb forget 41
 kb stats
 kb health
+```
+
+### Reference monitor control plane (`kb fork`, `kb faults`, `kb revoke`, `kb verify-log`)
+
+```sh
+# Mint an attenuated child capability (shell-eval-ready)
+eval $(kb fork --ro 1 --rw 2 --ttl 1h --fault-budget 5)
+kb fork --ro 1,3 --rw 2 --ttl 30m --fault-budget 5 --tainted --clearance w,a --max-bits 8 --json
+
+# Inspect compartmentalized fixed-template faults
+kb faults --since 1h [--json]
+
+# Revoke an entry or capability subtree and report blast radius + ESTALE readers
+kb revoke --cap 42 [--json]
+kb revoke --entry 101 [--json]
+
+# Independently recompute every row_hash (slatekb.merkle_log.v3) and verify the Merkle head locally
+kb verify-log [--file audit-export.json] [--json]
 ```
 
 ### Dashboards (`kb dashboard`, alias `kb app`)

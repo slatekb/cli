@@ -27,6 +27,10 @@ Usage: kb <command> [arguments] [--json]
     [--tags a,b] [--paths p1,p2] [--project P] [--agent A] [--provider P] [--supersedes ID]
     [--expires-in SECONDS]   the entry reads as stale after that long (86400 = a day)
   get <id> | forget <id> | supersede <old-id> <new-id>
+  fork --rw <home-seg-id> [--ro <id,...>] [--ttl 1h] [--fault-budget 5] [--net] [--tainted]
+    [--clearance TAGS] [--max-bits 8] [--json]   mint an attenuated child capability   (kb fork --help)
+  faults [--since 1h] [--json] | revoke (--entry <id> | --cap <id>) [--json]
+  verify-log [--file PATH] [--json]   verify hash-chained Merkle audit log locally
   dashboard list [--kind metrics|gallery|interactive] | get <slug> | put <slug> [--panels JSON | --spec JSON | --file F]
   dashboard dag <slug> --dag JSON | state <slug> [--since ID] | patch <slug> --state JSON
   dashboard promote <slug> | delete <slug>   (kb dashboard help for flags)
@@ -268,6 +272,14 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 		return runDashboard(&cfg, "apps", args[2:], stdout, stderr, stdin)
 	case "artifact", "artifacts":
 		return runArtifact(&cfg, args[2:], stdout, stderr)
+	case "fork":
+		return runFork(&cfg, args[2:], stdout, stderr, send)
+	case "faults":
+		return runFaults(&cfg, args[2:], stdout, stderr, send)
+	case "revoke":
+		return runRevoke(&cfg, args[2:], stdout, stderr, send)
+	case "verify-log":
+		return runVerifyLog(&cfg, args[2:], stdout, stderr, send)
 	}
 
 	if !containsStr([]string{"recall", "list", "about", "remember", "get", "supersede", "forget", "stats", "health"}, cmd) {
