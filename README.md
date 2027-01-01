@@ -40,6 +40,29 @@ go install github.com/slatekb/cli/cmd/kb@latest
 
 Download tarballs, zip archives, and `checksums.txt` from [GitHub Releases](https://github.com/slatekb/cli/releases).
 
+## Local agent security and hygiene scanner (`kb scan`)
+
+No account or API key required. `kb scan` audits AI coding agent instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`), Claude hooks/commands/skills (`.claude/settings*.json`, `.claude/{commands,agents,skills}/*`), and MCP configs (`.mcp.json`, `mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.vscode/tasks.json`):
+
+```sh
+kb scan                                      # scan current directory (text report)
+kb scan ./repo --format sarif > scan.sarif   # SARIF 2.1.0 output for GitHub Code Scanning
+kb scan --format json --strict               # fail CI on medium warnings too
+kb scan --write-lock                         # write canonical SHA-256 + Merkle root manifest (mcp.lock)
+kb scan --check-lock                         # fail with mcp-drift if tracked files were added, edited, or removed
+```
+
+Checks include:
+- **`stale-path`**: broken backticked or markdown-linked repo-relative paths in agent instructions.
+- **`contradiction` / `memory-bloat`**: conflicting toolchain/workflow rules across agent files and `MEMORY.md` exceeding 180 lines (before Claude Code's 200-line silent truncation cliff).
+- **`unicode-backdoor` / `prompt-injection` / `config-hijack`**: invisible, bidi override (`U+202E`), and Unicode Tag-plane (`U+E0000..E007F`) smuggling via `pkg/refmon` (with UTS #51 ZWJ emoji and Persian/Arabic/Hebrew allowlists), hidden HTML comments with shell/override terms, `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `CLAUDE_CODE_USE_*` overrides, and pipe-to-shell commands (`curl ... | sh`, `base64 -d | sh`).
+- **`secret-leak`**: deterministic linear-time detection of common API keys, tokens, and PEM private keys while ignoring obvious placeholders.
+- **`mcp-drift`**: canonical SHA-256 and RFC 6962 Merkle root verification against `mcp.lock`.
+
+## Reference monitor library (`pkg/refmon`)
+
+`github.com/slatekb/cli/pkg/refmon` is a zero-dependency Go package implementing SlateKB's Formalism v3 Reference Monitor: Boolean subset compartment lattice, monotone session taint tracking, bounded-capacity checks, human-signed directive roots and confidentiality downgrades, canonical length-prefixed hashing, RFC 6962 Merkle roots, and allowlist-based invisible Unicode detection (`refmon.HasDisallowedInvisibleUnicode`).
+
 ## Sign in without a browser (`kb login`)
 
 Designed for SSH sessions, devboxes, and servers. `kb login` uses the OAuth 2.0 Device Authorization Grant (RFC 8628) and **never opens a browser**:
