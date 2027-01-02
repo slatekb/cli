@@ -60,6 +60,11 @@ Usage: kb <command> [arguments] [--json]
   sink-approve --cap-id <id> --tool <edit|write|bash> --target <target> --sha256 <hex>   approve one protected sink (admin)
   hook init [--claude] [--json]   print Claude Code PreToolUse hook configuration
   verify-log [--file PATH] [--pin-file PATH | --no-pin] [--repin] [--json]   verify hash-chained Merkle audit log locally
+  policy [get | set --tainted-ttl D --screened-ttl D --clean-ttl D --write-limit N --supersede-limit N] [--json]
+  snapshot [list | create <name> [--note TXT]] [--json]
+  rollback (--to-seq N | --snapshot NAME) [--dry-run] [--include-verified] [--json]
+  anomalies [--unacked | --ack ID] [--json]
+  segment-schema (set <seg-id> (--file F | --clear) | validate --file S --payload P) [--json]
   dashboard list [--kind metrics|gallery|interactive] | get <slug> | put <slug> [--panels JSON | --spec JSON | --file F]
   dashboard dag <slug> --dag JSON | state <slug> [--since ID] | patch <slug> --state JSON
   dashboard promote <slug> | delete <slug>   (kb dashboard help for flags)
@@ -320,6 +325,16 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 		return runSinkApprove(&cfg, args[2:], stdout, stderr, send)
 	case "verify-log":
 		return runVerifyLog(&cfg, args[2:], stdout, stderr, send)
+	case "policy":
+		return runPolicy(&cfg, args[2:], stdout, stderr, send)
+	case "snapshot":
+		return runSnapshot(&cfg, args[2:], stdout, stderr, send)
+	case "rollback":
+		return runRollback(&cfg, args[2:], stdout, stderr, send)
+	case "anomalies":
+		return runAnomalies(&cfg, args[2:], stdout, stderr, send)
+	case "segment-schema":
+		return runSegmentSchema(&cfg, args[2:], stdout, stderr, send)
 	}
 
 	if !containsStr([]string{"recall", "list", "about", "remember", "get", "supersede", "forget", "stats", "health"}, cmd) {
