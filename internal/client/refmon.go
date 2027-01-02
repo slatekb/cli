@@ -22,25 +22,29 @@ type RefmonForkRequest struct {
 	InterlocutorClearance []string `json:"interlocutor_clearance,omitempty"`
 	MaxProjectedBits      float64  `json:"max_projected_bits"`
 	AllowRawTainted       *bool    `json:"allow_raw_tainted,omitempty"`
+	AllowScreenedPull     *bool    `json:"allow_screened_pull,omitempty"`
 }
 
 // RefmonForkResponse is the JSON response from POST /v1/refmon/fork.
 type RefmonForkResponse struct {
-	Token           string   `json:"token"`
-	CapID           int64    `json:"cap_id"`
-	ParentID        int64    `json:"parent_id,omitempty"`
-	HomeSegID       int64    `json:"home_seg_id,omitempty"`
-	Compartment     string   `json:"compartment,omitempty"`
-	Compartments    []string `json:"compartments,omitempty"`
-	TTLSeconds      int64    `json:"ttl_seconds,omitempty"`
-	TTL             string   `json:"ttl,omitempty"`
-	ExpiresAt       string   `json:"expires_at,omitempty"`
-	ExpiresAtMS     int64    `json:"expires_at_ms,omitempty"`
-	FaultBudget     int      `json:"fault_budget,omitempty"`
-	Budget          int      `json:"budget,omitempty"`
-	Net             bool     `json:"net,omitempty"`
-	Taint           uint8    `json:"taint,omitempty"`
-	AllowRawTainted *bool    `json:"allow_raw_tainted,omitempty"`
+	Token             string   `json:"token"`
+	CapID             int64    `json:"cap_id"`
+	ParentID          int64    `json:"parent_id,omitempty"`
+	HomeSegID         int64    `json:"home_seg_id,omitempty"`
+	Compartment       string   `json:"compartment,omitempty"`
+	Compartments      []string `json:"compartments,omitempty"`
+	TTLSeconds        int64    `json:"ttl_seconds,omitempty"`
+	TTL               string   `json:"ttl,omitempty"`
+	ExpiresAt         string   `json:"expires_at,omitempty"`
+	ExpiresAtMS       int64    `json:"expires_at_ms,omitempty"`
+	FaultBudget       int      `json:"fault_budget,omitempty"`
+	Budget            int      `json:"budget,omitempty"`
+	Net               bool     `json:"net,omitempty"`
+	Taint             uint8    `json:"taint,omitempty"`
+	Screened          bool     `json:"screened,omitempty"`
+	TaintLevel        string   `json:"taint_level,omitempty"`
+	AllowRawTainted   *bool    `json:"allow_raw_tainted,omitempty"`
+	AllowScreenedPull *bool    `json:"allow_screened_pull,omitempty"`
 }
 
 // EffectiveCompartment returns a readable compartment string ("public" when empty).
@@ -306,4 +310,104 @@ func RefmonMerkleHead(cfg *config.Config, send SendFunc) (*refmon.MerkleLogHead,
 		return nil, fmt.Errorf("invalid merkle head response: %w", err)
 	}
 	return &head, nil
+}
+
+// RefmonSinkCheckRequest is the JSON payload for POST /v1/refmon/sink/check.
+type RefmonSinkCheckRequest struct {
+	Tool          string `json:"tool"`
+	Target        string `json:"target"`
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+	AllowLoopback bool   `json:"allow_loopback,omitempty"`
+}
+
+// RefmonSinkCheckResponse is the JSON response from POST /v1/refmon/sink/check.
+type RefmonSinkCheckResponse struct {
+	Allowed          bool   `json:"allowed"`
+	Protected        bool   `json:"protected"`
+	Category         string `json:"category,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	CanonicalTarget  string `json:"canonical_target,omitempty"`
+	RequiresApproval bool   `json:"requires_approval"`
+	TaintLevel       string `json:"taint_level,omitempty"`
+	ApprovedByToken  bool   `json:"approved_by_token,omitempty"`
+}
+
+// RefmonSinkCheck calls POST /v1/refmon/sink/check and returns the parsed decision plus raw JSON body.
+func RefmonSinkCheck(cfg *config.Config, reqBody RefmonSinkCheckRequest, send SendFunc) (*RefmonSinkCheckResponse, []byte, error) {
+	b, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := send(cfg, &Request{
+		Method: "POST",
+		Path:   "/v1/refmon/sink/check",
+		Body:   b,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.Status == 403 {
+		var dec RefmonSinkCheckResponse
+		if json.Unmarshal(resp.Body, &dec) == nil && !dec.Allowed && (dec.RequiresApproval || dec.Protected || dec.Category != "") {
+			return &dec, resp.Body, nil
+		}
+		return nil, nil, HTTPError(resp)
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return nil, nil, HTTPError(resp)
+	}
+	var out RefmonSinkCheckResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		return nil, nil, fmt.Errorf("invalid sink check response: %w", err)
+	}
+	return &out, resp.Body, nil
+}
+
+// RefmonSinkApproveRequest is the JSON payload for POST /v1/refmon/sink/approve.
+type RefmonSinkApproveRequest struct {
+	CapID         int64  `json:"cap_id"`
+	Tool          string `json:"tool"`
+	Target        string `json:"target"`
+	ContentSHA256 string `json:"content_sha256"`
+	TTLSeconds    int64  `json:"ttl_seconds,omitempty"`
+}
+
+// RefmonSinkApproveResponse is the JSON response from POST /v1/refmon/sink/approve.
+type RefmonSinkApproveResponse struct {
+	Approved      bool   `json:"approved"`
+	ApprovalID    int64  `json:"approval_id"`
+	CapID         int64  `json:"cap_id"`
+	RootID        int64  `json:"root_id"`
+	Tool          string `json:"tool"`
+	Target        string `json:"target"`
+	Category      string `json:"category"`
+	ContentSHA256 string `json:"content_sha256"`
+	ApprovedBy    string `json:"approved_by"`
+	ExpiresMs     int64  `json:"expires_ms"`
+	CreatedMs     int64  `json:"created_ms"`
+}
+
+// RefmonSinkApprove calls POST /v1/refmon/sink/approve (admin-only control plane)
+// to grant a single-use, content-hash-bound approval for a protected sink call.
+func RefmonSinkApprove(cfg *config.Config, reqBody RefmonSinkApproveRequest, send SendFunc) (*RefmonSinkApproveResponse, []byte, error) {
+	b, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := send(cfg, &Request{
+		Method: "POST",
+		Path:   "/v1/refmon/sink/approve",
+		Body:   b,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return nil, nil, HTTPError(resp)
+	}
+	var out RefmonSinkApproveResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		return nil, nil, fmt.Errorf("invalid sink approve response: %w", err)
+	}
+	return &out, resp.Body, nil
 }

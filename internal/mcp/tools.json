@@ -116,13 +116,16 @@
   },
   {
     "name": "kb_get",
-    "description": "Fetch a SlateKB entry with status, tags and paths.",
+    "description": "Fetch a SlateKB entry with status, tags and paths. Set screened=true to pull a tainted or screened hypothesis into taint=s.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "integer",
           "minimum": 1
+        },
+        "screened": {
+          "type": "boolean"
         }
       },
       "required": ["id"],

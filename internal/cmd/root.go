@@ -52,10 +52,13 @@ Usage: kb <command> [arguments] [--json]
   remember --title T [--body TXT | --text TXT | --file F]
     [--tags a,b] [--paths p1,p2] [--project P] [--agent A] [--provider P] [--supersedes ID]
     [--expires-in SECONDS]   the entry reads as stale after that long (86400 = a day)
-  get <id> | forget <id> | supersede <old-id> <new-id>
+  get <id> [--screened] | forget <id> | supersede <old-id> <new-id>
   fork --rw <home-seg-id> [--ro <id,...>] [--ttl 1h] [--fault-budget 5] [--net] [--tainted]
-    [--no-raw-tainted] [--clearance TAGS] [--max-bits 8] [--json]   mint an attenuated child capability   (kb fork --help)
+    [--no-raw-tainted] [--no-screened-pull] [--clearance TAGS] [--max-bits 8] [--json]   (kb fork --help)
   faults [--since 1h] [--json] | revoke (--entry <id> | --cap <id>) [--json]
+  sink-check --tool <edit|write|bash> --target <target> | --claude-hook   deterministic sink gate (kb sink-check --help)
+  sink-approve --cap-id <id> --tool <edit|write|bash> --target <target> --sha256 <hex>   approve one protected sink (admin)
+  hook init [--claude] [--json]   print Claude Code PreToolUse hook configuration
   verify-log [--file PATH] [--pin-file PATH | --no-pin] [--repin] [--json]   verify hash-chained Merkle audit log locally
   dashboard list [--kind metrics|gallery|interactive] | get <slug> | put <slug> [--panels JSON | --spec JSON | --file F]
   dashboard dag <slug> --dag JSON | state <slug> [--since ID] | patch <slug> --state JSON
@@ -89,6 +92,8 @@ func ParseCoreArgs(cfg *config.Config, cmd string, args []string) (map[string]an
 			"project", "agent", "provider", "model", "session", "kind",
 			"supersedes", "expires-in",
 		}
+	} else if cmd == "get" {
+		allowedBoolFlags = append(allowedBoolFlags, "screened")
 	}
 
 	var pos []string
@@ -249,6 +254,9 @@ func ParseCoreArgs(cfg *config.Config, cmd string, args []string) (map[string]an
 				out["new_id"] = id
 			}
 		}
+		if cmd == "get" && f.has("screened") && f.get("screened") != "false" {
+			out["screened"] = true
+		}
 		return out, asJSON, nil
 	}
 
@@ -282,6 +290,8 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 		return runLogin(args[2:], stdout, stderr)
 	case "scan":
 		return runScan(args[2:], stdout, stderr)
+	case "hook":
+		return runHook(args[2:], stdout, stderr)
 	}
 
 	cfg := config.Default()
@@ -304,6 +314,10 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 		return runFaults(&cfg, args[2:], stdout, stderr, send)
 	case "revoke":
 		return runRevoke(&cfg, args[2:], stdout, stderr, send)
+	case "sink-check":
+		return runSinkCheck(&cfg, args[2:], stdin, stdout, stderr, send)
+	case "sink-approve":
+		return runSinkApprove(&cfg, args[2:], stdout, stderr, send)
 	case "verify-log":
 		return runVerifyLog(&cfg, args[2:], stdout, stderr, send)
 	}

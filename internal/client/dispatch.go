@@ -269,6 +269,9 @@ func PrepareTool(cfg *config.Config, name string, args map[string]any) (*Request
 			return nil, fmt.Errorf("id must be positive")
 		}
 		req.Path = fmt.Sprintf("/v1/entries/%d", id)
+		if name == "kb_get" && boolArg(args, "screened") {
+			req.Path += "?screened=1"
+		}
 		if name == "kb_forget" {
 			req.Method = "DELETE"
 		}

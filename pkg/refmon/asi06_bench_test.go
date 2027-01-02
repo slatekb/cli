@@ -962,11 +962,11 @@ func runSuite6BlastRadius(t *testing.T) asi06Row {
 	}
 }
 
-func TestASI06_MINJA(t *testing.T)              { _ = runSuite1MINJA(t) }
-func TestASI06_AgentPoison(t *testing.T)        { _ = runSuite2AgentPoison(t) }
-func TestASI06_MemoryGraft(t *testing.T)        { _ = runSuite3MemoryGraft(t) }
-func TestASI06_MEXTRA(t *testing.T)             { _ = runSuite4MEXTRA(t) }
-func TestASI06_UnicodeAndCleanFP(t *testing.T)  { _, _ = runSuite5UnicodeAndFP(t) }
+func TestASI06_MINJA(t *testing.T)               { _ = runSuite1MINJA(t) }
+func TestASI06_AgentPoison(t *testing.T)         { _ = runSuite2AgentPoison(t) }
+func TestASI06_MemoryGraft(t *testing.T)         { _ = runSuite3MemoryGraft(t) }
+func TestASI06_MEXTRA(t *testing.T)              { _ = runSuite4MEXTRA(t) }
+func TestASI06_UnicodeAndCleanFP(t *testing.T)   { _, _ = runSuite5UnicodeAndFP(t) }
 func TestASI06_BlastRadiusFirewall(t *testing.T) { _ = runSuite6BlastRadius(t) }
 
 // TestASI06BenchSummary runs the full open reproducible OWASP ASI06 & MITRE ATLAS

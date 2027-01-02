@@ -34,6 +34,7 @@ Options:
   --net                  allow network egress (valid only for public compartment)
   --tainted              start capability with session taint=1
   --no-raw-tainted       deny raw reads of untrusted tainted entries (monotonic)
+  --no-screened-pull     deny screened hypothesis pulls into taint=s (monotonic)
   --clearance <tags>     comma-separated interlocutor clearance tags
   --max-bits <f64>       FIDES closed-type projection bit budget (default 8)
   --json                 output raw JSON response
@@ -158,7 +159,7 @@ func ParseForkArgs(args []string) (client.RefmonForkRequest, string, bool, error
 		"fork",
 		args,
 		[]string{"ro", "rw", "ttl", "fault-budget", "clearance", "max-bits"},
-		[]string{"net", "tainted", "no-raw-tainted", "json"},
+		[]string{"net", "tainted", "no-raw-tainted", "no-screened-pull", "json"},
 	)
 	if err != nil {
 		return req, ttlLabel, false, err
@@ -220,6 +221,10 @@ func ParseForkArgs(args []string) (client.RefmonForkRequest, string, bool, error
 		allowRaw := false
 		req.AllowRawTainted = &allowRaw
 	}
+	if parseBoolFlagVal(f, "no-screened-pull") {
+		allowScreened := false
+		req.AllowScreenedPull = &allowScreened
+	}
 
 	if f.has("clearance") {
 		rawTags := splitCSV(f.get("clearance"))
@@ -250,6 +255,15 @@ func runFork(cfg *config.Config, args []string, stdout, stderr io.Writer, send c
 				_, _, _ = client.RefmonRevoke(cfg, client.RefmonRevokeRequest{CapID: res.CapID}, send)
 			}
 			fmt.Fprintf(stderr, "kb fork: server did not confirm allow_raw_tainted=false for --no-raw-tainted; minted capability %d was revoked\n", res.CapID)
+			return 1
+		}
+	}
+	if req.AllowScreenedPull != nil && !*req.AllowScreenedPull {
+		if res.AllowScreenedPull == nil || *res.AllowScreenedPull {
+			if res.CapID > 0 {
+				_, _, _ = client.RefmonRevoke(cfg, client.RefmonRevokeRequest{CapID: res.CapID}, send)
+			}
+			fmt.Fprintf(stderr, "kb fork: server did not confirm allow_screened_pull=false for --no-screened-pull; minted capability %d was revoked\n", res.CapID)
 			return 1
 		}
 	}

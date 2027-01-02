@@ -222,6 +222,18 @@ type Warrant struct {
 	Attester   string // "monitor" or CI OIDC issuer+subject
 }
 
+// TaintLevel maps (taint, screened) onto the three-level monotone session state:
+// "clean" (taint=0, !screened) < "screened" (taint=0, screened) < "tainted" (taint=1).
+func TaintLevel(taint uint8, screened bool) string {
+	if taint != 0 {
+		return "tainted"
+	}
+	if screened {
+		return "screened"
+	}
+	return "clean"
+}
+
 // Entry is an immutable object stored in a segment.
 type Entry struct {
 	ID            int64
@@ -231,6 +243,7 @@ type Entry struct {
 	Kind          Kind
 	Grade         Grade
 	Taint         uint8 // 0 = clean owner-rooted, 1 = external/tainted
+	Screened      bool  // true = written by or pulled into a screened (taint=s) session
 	Held          bool  // visibility flag (Unicode allowlist violation or hold)
 	Title         string
 	Payload       string
@@ -246,7 +259,7 @@ type Entry struct {
 }
 
 // Capability is a node in the capability forest with static confidentiality
-// C_cap = C(home) and monotone session taint t in {0, 1}.
+// C_cap = C(home) and monotone session taint state (Taint, Screened).
 type Capability struct {
 	ID                    int64
 	RootID                int64 // root capability of holder tree (H1: shared taint & FIDES bit budget)
@@ -257,6 +270,7 @@ type Capability struct {
 	Net                   bool        // I3: Net => Compartment.IsEmpty()
 	Taint0                uint8
 	Taint                 uint8 // monotone 0 -> 1 (propagates across RootID tree)
+	Screened              bool  // monotone false -> true (taint=s; propagates across RootID tree without setting Taint=1)
 	ProjectedBits         float64
 	MaxProjectedBits      float64 // FIDES bounded-capacity threshold B (charged on RootID)
 	ExpiresAt             time.Time
@@ -267,6 +281,7 @@ type Capability struct {
 	BoundKeyID            string
 	InterlocutorClearance Compartment
 	DenyRawTainted        bool
+	DenyScreenedPull      bool
 }
 
 // ForkSpec specifies an attenuated child capability.
@@ -275,12 +290,14 @@ type ForkSpec struct {
 	HomeSegID             int64
 	Net                   bool
 	Taint0                uint8
+	Screened              bool
 	MaxProjectedBits      float64
 	TTL                   time.Duration
 	Budget                int
 	BoundKeyID            string
 	InterlocutorClearance Compartment
 	DenyRawTainted        bool
+	DenyScreenedPull      bool
 }
 
 // SignedDirectiveRoot is the monotonic human-signed instruction root (I10).
@@ -333,8 +350,9 @@ type ReadHit struct {
 	Kind        Kind
 	Grade       Grade
 	Taint       uint8
+	Screened    bool
 	Title       string
-	Body        string // empty when Grade==Untrusted && Taint==1 (header only)
+	Body        string // empty when redacted (header only)
 	Tags        []string
 	HeaderOnly  bool
 	Current     bool
@@ -346,6 +364,7 @@ type ReadResponse struct {
 	Directives     []ReadHit
 	Verified       []ReadHit
 	CleanNotes     []ReadHit
+	ScreenedNotes  []ReadHit
 	TaintedHeaders []ReadHit
 }
 

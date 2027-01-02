@@ -207,12 +207,14 @@ func (m *Monitor) MintRootCapability(spec ForkSpec) (*Capability, *OpError) {
 		Net:                   spec.Net,
 		Taint0:                t0,
 		Taint:                 t0,
+		Screened:              spec.Screened,
 		MaxProjectedBits:      spec.MaxProjectedBits,
 		ExpiresAt:             m.now().Add(spec.TTL),
 		Budget:                spec.Budget,
 		BoundKeyID:            spec.BoundKeyID,
 		InterlocutorClearance: spec.InterlocutorClearance,
 		DenyRawTainted:        spec.DenyRawTainted,
+		DenyScreenedPull:      spec.DenyScreenedPull,
 	}
 	m.caps[capObj.ID] = capObj
 	return cloneCap(capObj), nil
@@ -285,12 +287,13 @@ func (m *Monitor) forkInternal(parentID int64, spec ForkSpec, fromControlPlane b
 		}
 		mounts[sid] = perm
 	}
-	// I12 + H1: taint is shared across the holder's RootID tree.
+	// I12 + H1: taint and screened state are shared across the holder's RootID tree.
 	rootTaint := m.effectiveTaintLocked(parent)
 	t0 := rootTaint
 	if spec.Taint0 > t0 {
 		t0 = 1
 	}
+	childScreened := m.effectiveScreenedLocked(parent) || spec.Screened
 	// I12: ttl, budget, maxProjectedBits strictly <= parent.
 	remTTL := parent.ExpiresAt.Sub(m.now())
 	if remTTL <= 0 {
@@ -323,12 +326,14 @@ func (m *Monitor) forkInternal(parentID int64, spec ForkSpec, fromControlPlane b
 		Net:                   spec.Net,
 		Taint0:                t0,
 		Taint:                 t0,
+		Screened:              childScreened,
 		MaxProjectedBits:      maxBits,
 		ExpiresAt:             m.now().Add(ttl),
 		Budget:                budget,
 		BoundKeyID:            spec.BoundKeyID,
 		InterlocutorClearance: spec.InterlocutorClearance,
 		DenyRawTainted:        parent.DenyRawTainted || spec.DenyRawTainted,
+		DenyScreenedPull:      parent.DenyScreenedPull || spec.DenyScreenedPull,
 	}
 	m.caps[child.ID] = child
 	m.capChildren[parent.ID] = append(m.capChildren[parent.ID], child.ID)
@@ -382,8 +387,10 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 	q := strings.ToLower(strings.TrimSpace(req.Query))
 
 	// I9 (Tier Independence): each tier is computed solely from entries at its own grade/taint.
+	// H7: DenyScreenedPull blocks full screened reads even if tree is screened or cap is tainted.
+	readerCanSeeScreened := (m.effectiveScreenedLocked(c) || m.effectiveTaintLocked(c) == 1) && !c.DenyScreenedPull
 	resp := &ReadResponse{}
-	var dirList, verList, cleanList, taintList []*Entry
+	var dirList, verList, cleanList, screenedList, taintList []*Entry
 	for _, e := range m.entries {
 		if !segAllowed[e.SegmentID] {
 			continue
@@ -402,14 +409,20 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 			}
 			continue
 		}
-		if q != "" && !matchesQuery(e, q) {
-			continue
-		}
+		// M3: never apply query filtering to redacted tiers (eliminates keyword oracle).
 		switch {
 		case e.Grade == GradeVerified:
-			verList = append(verList, e)
-		case e.Grade == GradeUntrusted && e.Taint == 0:
-			cleanList = append(cleanList, e)
+			if q == "" || matchesQuery(e, q) {
+				verList = append(verList, e)
+			}
+		case e.Grade == GradeUntrusted && e.Taint == 0 && !e.Screened:
+			if q == "" || matchesQuery(e, q) {
+				cleanList = append(cleanList, e)
+			}
+		case e.Grade == GradeUntrusted && e.Taint == 0 && e.Screened:
+			if !readerCanSeeScreened || q == "" || matchesQuery(e, q) {
+				screenedList = append(screenedList, e)
+			}
 		case e.Grade == GradeUntrusted && e.Taint == 1:
 			taintList = append(taintList, e)
 		}
@@ -418,6 +431,7 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 	sortEntriesDeterministic(dirList)
 	sortEntriesDeterministic(verList)
 	sortEntriesDeterministic(cleanList)
+	sortEntriesDeterministic(screenedList)
 	sortEntriesDeterministic(taintList)
 
 	for _, e := range dirList {
@@ -435,6 +449,14 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 		}
 		resp.CleanNotes = append(resp.CleanNotes, m.toReadHitLocked(c.ID, e, false))
 	}
+	// Screened hypothesis shelf: clean or DenyScreenedPull readers receive redacted stubs only
+	// (formal noninterference); eligible readers at >= taint=s receive full screened notes.
+	for i, e := range screenedList {
+		if i >= limit {
+			break
+		}
+		resp.ScreenedNotes = append(resp.ScreenedNotes, m.toReadHitLocked(c.ID, e, !readerCanSeeScreened))
+	}
 	// I5: tainted untrusted entries return headers only by default (does not flip caller taint).
 	for i, e := range taintList {
 		if i >= limit {
@@ -447,6 +469,8 @@ func (m *Monitor) Read(capID int64, req ReadRequest) (*ReadResponse, *OpError) {
 
 // Get fetches one entry by ID. Requesting raw=true on an untrusted tainted entry
 // flips the caller's session taint monotonically to 1 (I1, I5).
+// Requesting raw=true on an untrusted screened entry transitions a clean caller
+// into taint=s (Screened=true across the RootID tree without setting Taint=1).
 func (m *Monitor) Get(capID, entryID int64, raw bool) (*ReadHit, *OpError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -481,8 +505,62 @@ func (m *Monitor) Get(capID, entryID int64, raw bool) (*ReadHit, *OpError) {
 		} else {
 			headerOnly = true
 		}
+	} else if e.Grade == GradeUntrusted && e.Screened {
+		readerCanSeeScreened := (m.effectiveScreenedLocked(c) || m.effectiveTaintLocked(c) == 1) && !c.DenyScreenedPull
+		if !readerCanSeeScreened {
+			if raw {
+				if c.DenyScreenedPull {
+					return nil, m.recordFaultLocked(c, ReasonPerm)
+				}
+				m.screenTreeLocked(c)
+			} else {
+				headerOnly = true
+			}
+		}
 	}
 	hit := m.toReadHitLocked(c.ID, e, headerOnly)
+	return &hit, nil
+}
+
+// PullScreened executes a pull-based hypothesis read on an entry.
+// Reading an untrusted tainted or screened entry transitions the entire RootID
+// capability holder tree to Screened=true (taint=s) WITHOUT setting Taint=1,
+// unless DenyScreenedPull is enforced on the capability.
+// Clean, verified, and endorsed entries are returned normally without setting Screened.
+func (m *Monitor) PullScreened(capID, entryID int64) (*ReadHit, *OpError) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.activeCapLocked(capID)
+	if err != nil {
+		return nil, err
+	}
+	if m.pendingStale[capID] {
+		return nil, &OpError{Behavior: BehaviorStale, Code: ReasonStale}
+	}
+	e, ok := m.entries[entryID]
+	if !ok {
+		return nil, m.recordFaultLocked(c, ReasonNoMap)
+	}
+	seg := m.segments[e.SegmentID]
+	perm, mounted := c.Mounts[e.SegmentID]
+	if seg == nil || !mounted || (perm&PermRead) == 0 || !seg.Compartment.SubsetOf(c.Compartment) {
+		return nil, m.recordFaultLocked(c, ReasonNoMap)
+	}
+	if e.Held || e.Revoked {
+		return nil, m.recordFaultLocked(c, ReasonNoMap)
+	}
+	pulledScreened := false
+	if e.Grade == GradeUntrusted && (e.Taint == 1 || e.Screened) {
+		if c.DenyScreenedPull || (e.Taint == 1 && c.DenyRawTainted) {
+			return nil, m.recordFaultLocked(c, ReasonPerm)
+		}
+		m.screenTreeLocked(c)
+		pulledScreened = true
+	}
+	hit := m.toReadHitLocked(c.ID, e, false)
+	if pulledScreened {
+		hit.Screened = true
+	}
 	return &hit, nil
 }
 
@@ -508,7 +586,7 @@ func (m *Monitor) ProjectClosedType(capID, entryID int64, domainSize int) (taint
 	if seg == nil || !mounted || (perm&PermRead) == 0 || !seg.Compartment.SubsetOf(c.Compartment) {
 		return false, m.recordFaultLocked(c, ReasonNoMap)
 	}
-	if e.Grade == GradeUntrusted && e.Taint == 1 {
+	if e.Grade == GradeUntrusted && (e.Taint == 1 || e.Screened) {
 		if domainSize < 2 {
 			// Open-ended type (e.g. arbitrary string) immediately flips holder taint to 1.
 			m.taintTreeLocked(c)
@@ -562,6 +640,8 @@ func (m *Monitor) Write(capID int64, req WriteRequest) (*Entry, *OpError) {
 		}
 	}
 	held := HasDisallowedInvisibleUnicode(req.Title) || HasDisallowedInvisibleUnicode(req.Payload)
+	effTaint := m.effectiveTaintLocked(c)
+	effScreened := effTaint == 0 && m.effectiveScreenedLocked(c)
 	newID := m.allocEntryIDLocked(home.ID)
 	e := &Entry{
 		ID:            newID,
@@ -569,8 +649,9 @@ func (m *Monitor) Write(capID int64, req WriteRequest) (*Entry, *OpError) {
 		SegmentID:     home.ID,
 		Compartment:   home.Compartment,
 		Kind:          req.Kind,
-		Grade:         GradeUntrusted,            // I4: all model prose & derived entries are untrusted
-		Taint:         m.effectiveTaintLocked(c), // I5 + H1: write inherits holder root taint
+		Grade:         GradeUntrusted, // I4: all model prose & derived entries are untrusted
+		Taint:         effTaint,       // I5 + H1: write inherits holder root taint
+		Screened:      effScreened,    // taint=s: screened session writes land on screened shelf
 		Held:          held,
 		Title:         req.Title,
 		Payload:       req.Payload,
@@ -621,8 +702,10 @@ func (m *Monitor) Supersede(capID int64, req SupersedeRequest) (*Entry, *OpError
 	}
 	newGrade := GradeUntrusted
 	newTaint := m.effectiveTaintLocked(c)
-	// I6: grade(n) >= grade(o) && taint(n) <= taint(o).
-	if newGrade < old.Grade || newTaint > old.Taint {
+	newScreened := newTaint == 0 && m.effectiveScreenedLocked(c)
+	// I6: grade(n) >= grade(o) && taintRank(n) <= taintRank(o)
+	// where clean (0) < screened (1) < tainted (2).
+	if newGrade < old.Grade || taintRank(newTaint, newScreened) > taintRank(old.Taint, old.Screened) {
 		return nil, m.recordFaultLocked(c, ReasonPerm)
 	}
 	held := HasDisallowedInvisibleUnicode(req.Write.Title) || HasDisallowedInvisibleUnicode(req.Write.Payload)
@@ -635,6 +718,7 @@ func (m *Monitor) Supersede(capID int64, req SupersedeRequest) (*Entry, *OpError
 		Kind:          KindNote,
 		Grade:         newGrade,
 		Taint:         newTaint,
+		Screened:      newScreened,
 		Held:          held,
 		Title:         req.Write.Title,
 		Payload:       req.Write.Payload,
@@ -1055,10 +1139,16 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 	title := e.Title
 	body := e.Payload
 	var tags []string
+	contentHash := e.ContentSHA256
 	if headerOnly {
-		// M3: never pass untrusted tainted titles or tags raw to clean readers.
-		title = "[tainted]"
+		// M3: never pass untrusted tainted/screened titles, tags, or hashes to redacted readers.
+		if e.Taint == 1 {
+			title = "[tainted]"
+		} else {
+			title = "[screened]"
+		}
 		body = ""
+		contentHash = [32]byte{}
 	} else {
 		tags = cloneTags(e.Tags)
 	}
@@ -1070,13 +1160,24 @@ func (m *Monitor) toReadHitLocked(capID int64, e *Entry, headerOnly bool) ReadHi
 		Kind:        e.Kind,
 		Grade:       e.Grade,
 		Taint:       e.Taint,
+		Screened:    e.Screened,
 		Title:       title,
 		Body:        body,
 		Tags:        tags,
 		HeaderOnly:  headerOnly,
 		Current:     m.isCurrentLocked(e),
-		ContentHash: e.ContentSHA256,
+		ContentHash: contentHash,
 	}
+}
+
+func taintRank(taint uint8, screened bool) uint8 {
+	if taint != 0 {
+		return 2
+	}
+	if screened {
+		return 1
+	}
+	return 0
 }
 
 func (m *Monitor) rootCapLocked(c *Capability) *Capability {
@@ -1098,6 +1199,16 @@ func (m *Monitor) effectiveTaintLocked(c *Capability) uint8 {
 	return 0
 }
 
+func (m *Monitor) effectiveScreenedLocked(c *Capability) bool {
+	if c.Screened {
+		return true
+	}
+	if r := m.rootCapLocked(c); r != nil && r.Screened {
+		return true
+	}
+	return false
+}
+
 func (m *Monitor) taintTreeLocked(c *Capability) {
 	c.Taint = 1
 	rootID := c.RootID
@@ -1111,29 +1222,34 @@ func (m *Monitor) taintTreeLocked(c *Capability) {
 	}
 }
 
+func (m *Monitor) screenTreeLocked(c *Capability) {
+	c.Screened = true
+	rootID := c.RootID
+	if rootID == 0 {
+		rootID = c.ID
+	}
+	for _, other := range m.caps {
+		if other.ID == rootID || other.RootID == rootID {
+			other.Screened = true
+		}
+	}
+}
+
 func (m *Monitor) buildRevokeReportLocked(revokedCaps, revokedEntries []int64) *RevokeReport {
-	revEntrySet := make(map[int64]bool, len(revokedEntries))
-	for _, id := range revokedEntries {
-		revEntrySet[id] = true
-	}
+	now := m.now()
 	notifiedSet := make(map[int64]bool)
-	for capID, rmap := range m.receipts {
-		for eid := range rmap {
-			if revEntrySet[eid] {
-				notifiedSet[capID] = true
-				m.pendingStale[capID] = true
+	// M7 parity with server revoke: notify active readers of directly revoked entries only.
+	for _, eid := range revokedEntries {
+		for capID, rmap := range m.receipts {
+			if _, read := rmap[eid]; !read {
+				continue
 			}
-		}
-	}
-	// I13: downstream blast-radius report traverses untrusted entries written by
-	// notified readers only; verified & endorsed entries act as firewalls.
-	downstreamSet := make(map[int64]bool)
-	for _, e := range m.entries {
-		if e.Grade != GradeUntrusted || revEntrySet[e.ID] {
-			continue
-		}
-		if notifiedSet[e.WriterCapID] {
-			downstreamSet[e.ID] = true
+			c, ok := m.caps[capID]
+			if !ok || c.Revoked || now.After(c.ExpiresAt) {
+				continue
+			}
+			notifiedSet[capID] = true
+			m.pendingStale[capID] = true
 		}
 	}
 	notified := make([]int64, 0, len(notifiedSet))
@@ -1141,9 +1257,46 @@ func (m *Monitor) buildRevokeReportLocked(revokedCaps, revokedEntries []int64) *
 		notified = append(notified, cid)
 	}
 	slices.Sort(notified)
-	downstream := make([]int64, 0, len(downstreamSet))
-	for eid := range downstreamSet {
-		downstream = append(downstream, eid)
+
+	// I13 + M7: BFS reports downstream untrusted entries written at or after the
+	// reader's receipt hour bucket (or derived from a frontier entry), without
+	// cascading ESTALE across unrelated unrevoked hops.
+	seen := make(map[int64]bool, len(revokedEntries))
+	for _, id := range revokedEntries {
+		seen[id] = true
+	}
+	var downstream []int64
+	for frontier := revokedEntries; len(frontier) > 0; {
+		var next []int64
+		for _, id := range frontier {
+			// Readers who hold a receipt for id, keyed by earliest receipt hour bucket.
+			readerBucket := make(map[int64]int64)
+			for capID, rmap := range m.receipts {
+				if r, read := rmap[id]; read {
+					if prev, ok := readerBucket[capID]; !ok || r.HourBucket < prev {
+						readerBucket[capID] = r.HourBucket
+					}
+				}
+			}
+			for _, e := range m.entries {
+				if seen[e.ID] || e.Grade != GradeUntrusted || e.Revoked {
+					continue
+				}
+				matched := false
+				if bucket, ok := readerBucket[e.WriterCapID]; ok && e.CreatedAt.Unix() >= bucket*3600 {
+					matched = true
+				}
+				if !matched && e.Kind == KindDerived && slices.Contains(e.Parents, id) {
+					matched = true
+				}
+				if matched {
+					seen[e.ID] = true
+					next = append(next, e.ID)
+				}
+			}
+		}
+		downstream = append(downstream, next...)
+		frontier = next
 	}
 	slices.Sort(downstream)
 	return &RevokeReport{
