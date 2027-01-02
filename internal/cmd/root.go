@@ -43,10 +43,12 @@ func handleCommandError(prefix string, err error, asJSON bool, stdout, stderr io
 
 // Usage prints the top-level CLI usage to w.
 func Usage(w io.Writer) {
-	fmt.Fprintf(w, `SlateKB kb %s: Local Scanner (kb scan), Knowledge (recall, remember, ...), Dashboards (kb dashboard), Artifacts (kb artifact)
+	fmt.Fprintf(w, `SlateKB kb %s: Local Scanner (kb scan), Claude Protect (kb protect), Knowledge (recall, remember, ...), Dashboards (kb dashboard), Artifacts (kb artifact)
 Usage: kb <command> [arguments] [--json]
   scan [path] [--format text|json|sarif] [--write-lock | --check-lock] [--lock-file PATH] [--strict]
     zero-account local scanner for CLAUDE.md, AGENTS.md, hooks, and MCP configs   (kb scan --help)
+  protect --claude [--project-dir DIR] [--global] [--dry-run] [--remove] [--self-test] [--json]
+    1-command Claude Code PreToolUse sink-gate hook installer + offline self-test   (kb protect --help)
   recall [query] | list | about <path>
     [--project P] [--tags a,b] [--tag T] [--path-prefix P] [--limit N] [--valid-only]
   remember --title T [--body TXT | --text TXT | --file F]
@@ -295,6 +297,8 @@ func Execute(args []string, stdin io.Reader, stdout, stderr io.Writer, send clie
 		return runLogin(args[2:], stdout, stderr)
 	case "scan":
 		return runScan(args[2:], stdout, stderr)
+	case "protect":
+		return runProtect(args[2:], stdout, stderr)
 	case "hook":
 		return runHook(args[2:], stdout, stderr)
 	}

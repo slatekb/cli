@@ -1,0 +1,15 @@
+- id: kb-scan
+  name: SlateKB agent security and hygiene scan
+  description: Scan CLAUDE.md, AGENTS.md, hooks, skills, and MCP configs for prompt injection, invisible Unicode, secrets, contradictions, and stale paths.
+  entry: kb scan . --strict
+  language: system
+  pass_filenames: false
+  always_run: true
+
+- id: kb-scan-lock
+  name: SlateKB MCP and agent config lock check
+  description: Verify tracked agent instructions, hooks, and MCP configs against the canonical SHA-256 and RFC 6962 Merkle root in mcp.lock.
+  entry: kb scan . --check-lock
+  language: system
+  pass_filenames: false
+  always_run: true
